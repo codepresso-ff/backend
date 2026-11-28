@@ -473,7 +473,7 @@ backend/
 │  ├─ step02_doc_converter.py      #   STEP 02   문서 → Markdown 변환        ✅
 │  ├─ step02_qualification.py      #   STEP 02   참여자격 검토              ✅
 │  ├─ step03_rfp_analyzer.py       #   STEP 03   RFP 분석·요구사항 구조화    ✅
-│  ├─ site_export.py               #   시연 사이트 데이터 내보내기(data/site/site_data.json) ✅
+│  ├─ site_export.py               #   시연 사이트 데이터 내보내기(data/site/notices.json·site_data.json) ✅
 │  ├─ step04_curriculum.py         #   STEP 04-1 커리큘럼 기획              (예정)
 │  ├─ step04_evidence_docs.py      #   STEP 04-2 제출서류·참여인력 자료      (예정)
 │  ├─ step04_proposal_writer.py    #   STEP 04-3 제안서 작성·통합           (예정)
@@ -557,7 +557,7 @@ Python 3.9 이상이 필요합니다. Agent별 실행 옵션은 `docs/`의 각 �
 | 02 | A02 문서 변환 | ✅ 로컬 파일 변환(HWP/HWPX/PDF/DOCX/XLSX/TXT/ZIP), `data/` 35건 변환 확인 · ✅ 나라장터 첨부 4개 출처 다운로드(실제 공고 3건, 첨부 10개 모두 변환) |
 | 02 | A03 자격 검토 | ✅ 1차(참가자격 10항목)·2차(제출서류·인력 등 5항목) 검토표, 발주처 질의 초안, 나라장터 API 근거(면허·지역·공동수급·마감), STEP 01 연결(매일 새 A·B 자동 검토 → '대표 검토 대기'). STEP 00 미연동 시 원자료 후보만 표시 · ⬜ 실적 금액 정량 비교 |
 | 03 | A04 RFP 분석 | ✅ ①~⑦ 대표 결정 전 자동 추출(평가기준표 검산, 제출서류, 요구사항·**발주처 담당자·연락처**·질의 마감, 목차, 매핑, 질의 초안, 제출 규격) + 공고 요약 · ⑧ 대표 승인 후 담당자별 요청·알림 · RFP 4건 검증 · ⬜ 정정공고 변경분 재분석, 질의 답변 반영, 공고서 표 안 제출서류 |
-| 04 | 담당자별 Agent 역할 | ✅ 페르소나 4명 역할·할 일·문의 답변 전달 규칙 정의(`docs/step04_담당자별_agent.md`) · ✅ 시연 사이트(`site/index.html`, 공유 저장소에 결정·업무·문의 기록) · ⬜ 사내 웹앱(FastAPI+SQLite) |
+| 04 | 담당자별 Agent 역할 | ✅ 페르소나 4명 역할·할 일·문의 답변 전달 규칙 정의(`docs/step04_담당자별_agent.md`) · ✅ 시연 사이트 '제안 데스크'(`site/index.html`: 홈 알림, 공고·승인 통합 + 공고 요약, 진행 프로젝트의 팀별 진행·최종 제안서·발표·결과, 회사 DB 자료 등록·정합성 확인) · ⬜ 사내 웹앱(FastAPI+SQLite) |
 | 04-1 | A05 커리큘럼 | ⬜ 미구현 |
 | 04-2 | A06 증빙·서류 | ⬜ 미구현 |
 | 04-3 | A07 제안서 작성 | ⬜ 미구현 (HWPX 템플릿 PoC 선행) |

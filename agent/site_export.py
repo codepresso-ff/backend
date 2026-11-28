@@ -136,8 +136,11 @@ def _detail(nid: str, folder: Path) -> dict | None:
                          "guide": (t["guide"] or t.get("ctx") or [""])[0][:90], "reqs": n})
     sched = rfp.get("schedule", [])
     src = rfp.get("sources", {})
+    sp = folder / "공고요약.json"
+    summary = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else None
     return {
         "id": nid,
+        "summary": summary,
         "info": {k: v["value"] for k, v in rfp["info"].items()},
         "qualification": {
             "recommendation": rv.get("recommendation", ""),
@@ -163,23 +166,33 @@ def _detail(nid: str, folder: Path) -> dict | None:
     }
 
 
-def export(limit: int = 30) -> Path:
+NOTICES = s01.DATA_DIR / "site" / "notices.json"
+
+
+def export() -> Path:
+    """site_data.json(요약이 있는 공고의 상세) + notices.json(나라장터에서 불러온 공고 전부, 표 화면용)."""
     con = s01.connect()
-    now = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    rows = con.execute("SELECT * FROM notices WHERE grade IN ('A','B') AND status IN ('수집됨','대표 검토 대기','참여 확정','작업 요청 완료') "
-                       "AND (bid_clse_dt >= ? OR review_path IS NOT NULL) ORDER BY (review_path IS NOT NULL) DESC, priority DESC LIMIT ?",
-                       (now, limit)).fetchall()
+    rows = con.execute("SELECT * FROM notices ORDER BY bid_ntce_dt DESC").fetchall()
     items, details = [], {}
     for r in rows:
         nid = f"{r['bid_no']}-{r['bid_ord']}"
-        d = _detail(nid, OUTPUT / nid)
+        d = _detail(nid, OUTPUT / nid) if r["review_path"] else None
         if d:
             details[nid] = d
-        items.append({"id": nid, "bid_no": r["bid_no"], "name": r["name"], "org": r["dminstt"], "budget": r["budget"],
-                      "deadline": (r["bid_clse_dt"] or "")[:16], "grade": r["grade"], "priority": r["priority"],
-                      "priority_detail": r["priority_detail"], "fit": r["fit"], "lines": r["lines"], "evidence": r["matched"],
-                      "caution": r["caution"], "url": r["url"], "status": r["status"], "has_detail": bool(d),
-                      "recommendation": (d or {}).get("qualification", {}).get("recommendation", "")})
+        ab = r["grade"] in ("A", "B")
+        it = {"id": nid, "name": r["name"], "org": r["dminstt"] or r["ntce_instt"], "budget": r["budget"],
+              "posted": (r["bid_ntce_dt"] or "")[:16], "deadline": (r["bid_clse_dt"] or "")[:16], "grade": r["grade"],
+              "priority": r["priority"], "lines": r["lines"] if ab else "", "clsfc": r["clsfc"], "status": r["status"]}
+        # 표 화면 용량을 줄이려고 긴 근거는 A·B만, 나라장터 주소는 화면에서 공고번호로 만듭니다.
+        if ab:
+            it.update(priority_detail=r["priority_detail"], evidence=(r["matched"] or "")[:120], caution=r["caution"])
+        if r["exclude_reason"]:
+            it["exclude"] = r["exclude_reason"][:60]
+        if r["ntce_kind"] and r["ntce_kind"] != "등록공고":
+            it["kind"] = r["ntce_kind"]
+        if d:
+            it.update(has_detail=True, recommendation=r["review_rec"] or "")
+        items.append(it)
     con.close()
     # 시연 공고(대학 자체 입찰, 나라장터 밖): 파일로 올린 공고도 같은 흐름을 탄다는 것을 보여 줌
     ex = _detail("01_예시공고", OUTPUT / "01_예시공고")
@@ -191,10 +204,11 @@ def export(limit: int = 30) -> Path:
                          "budget": 47200000, "deadline": ex["info"].get("제출마감", ""), "grade": cls["grade"], "priority": None,
                          "priority_detail": "시연 공고(파일 업로드, 나라장터 밖) — 마감 지남", "fit": cls["fit"], "lines": cls["lines"],
                          "evidence": cls["evidence"], "caution": cls["caution"], "url": "", "status": "대표 검토 대기", "has_detail": True,
-                         "recommendation": ex["qualification"]["recommendation"], "sample": True})
+                         "recommendation": ex["qualification"]["recommendation"], "sample": True, "posted": "", "clsfc": "", "exclude": "", "kind": "파일 업로드"})
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps({"generated_at": dt.datetime.now().isoformat(timespec="seconds"), "personas": PERSONAS,
-                               "list": items, "details": details}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    gen = dt.datetime.now().isoformat(timespec="seconds")
+    NOTICES.write_text(json.dumps({"generated_at": gen, "list": items}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    OUT.write_text(json.dumps({"generated_at": gen, "personas": PERSONAS, "details": details}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     return OUT
 
 
@@ -202,4 +216,6 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     p = export()
     data = json.loads(p.read_text(encoding="utf-8"))
-    print(f"내보냄: {p.relative_to(PROJECT).as_posix()} · 목록 {len(data['list'])}건 · 요약 {len(data['details'])}건 · {p.stat().st_size // 1024}KB")
+    n = json.loads(NOTICES.read_text(encoding="utf-8"))
+    print(f"내보냄: {p.relative_to(PROJECT).as_posix()} 요약 {len(data['details'])}건 {p.stat().st_size // 1024}KB · "
+          f"{NOTICES.relative_to(PROJECT).as_posix()} 공고 {len(n['list'])}건 {NOTICES.stat().st_size // 1024}KB")

@@ -28,6 +28,7 @@ import datetime as dt
 import json
 import math
 import re
+import unicodedata
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -810,7 +811,7 @@ def source_links(folder: Path, docs: list[Doc], api: dict | None) -> dict:
     files = []
     for p in sorted(x for x in folder.iterdir() if x.is_file() and not x.name.startswith((".", "~$"))):
         a = by_path.get(conv._rel(p), {})
-        files.append({"name": p.name, "local": conv._rel(p), "converted": conv._rel(conv._out_path(p, conv.DEFAULT_OUT)),
+        files.append({"name": unicodedata.normalize("NFC", p.name), "local": conv._rel(p), "converted": conv._rel(conv._out_path(p, conv.DEFAULT_OUT)),
                       "url": a.get("url", ""), "source": a.get("source", ""), "doc_div": a.get("doc_div", "")})
     main = [f for f in files if re.search(r"공고|제안\s*요청|과업|규격|RFP", f["name"], re.I)] or files
     return {"notice_url": notice_url, "files": files, "main": [f["local"] for f in main[:3]]}

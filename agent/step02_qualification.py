@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import argparse
+import unicodedata
 import contextlib
 import datetime as dt
 import io
@@ -144,7 +145,9 @@ def load_docs(folder: Path) -> list[Doc]:
         meta, lines = _strip_front(md.read_text(encoding="utf-8"))
         if meta.get("quality") == "failed":
             continue
-        docs.append(Doc(src.name, conv._rel(src), conv._rel(md), lines))
+        # macOS는 한글 파일명을 NFD로 저장함. 비교('/인력/' 제외 등)가 어긋나지 않게 NFC로 맞춤
+        nfc = lambda x: unicodedata.normalize("NFC", x)
+        docs.append(Doc(nfc(src.name), nfc(conv._rel(src)), nfc(conv._rel(md)), lines))
     return docs
 
 

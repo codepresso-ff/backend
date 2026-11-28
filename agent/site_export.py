@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import step01_bid_collector as s01  # noqa: E402
+import wiki_coverage  # noqa: E402
 from step03_rfp_analyzer import _pt as s03_pt  # noqa: E402  배점 None 안전 표시
 
 PROJECT = s01.PROJECT
@@ -110,6 +111,14 @@ def _questions(rfp: dict) -> list[dict]:
     return out
 
 
+def _basis(c: dict) -> str:
+    ev = (c.get("notice") or [])[:1]
+    if not ev:
+        return ""
+    e = ev[0]
+    return (f"{e.get('file', '')} L{e.get('line', '')}: " if e.get("file") else "") + str(e.get("quote", ""))[:160]
+
+
 def _detail(nid: str, folder: Path) -> dict | None:
     rv_p, rfp_p = folder / "step02_자격검토.json", folder / "step03_RFP분석.json"
     if not rfp_p.exists():
@@ -132,9 +141,11 @@ def _detail(nid: str, folder: Path) -> dict | None:
         "info": {k: v["value"] for k, v in rfp["info"].items()},
         "qualification": {
             "recommendation": rv.get("recommendation", ""),
-            "checks": [{"id": c["id"], "name": c["name"], "status": c["status"], "reason": c["reason"][:220], "owner": c["owner"]}
-                       for c in rv.get("checks", []) if c["status"] in ("확인필요", "DB 최신화 필요", "미충족", "유의")],
+            # 모든 항목(충족·해당 없음 포함). 화면이 상태별로 거름. basis: 공고문 근거 문구 1개
+            "checks": [{"id": c["id"], "stage": c.get("stage", ""), "name": c["name"], "status": c["status"], "reason": c["reason"][:300],
+                        "owner": c["owner"], "basis": _basis(c)} for c in rv.get("checks", [])],
         },
+        "wiki": wiki_coverage.for_notice(rfp.get("name") or rfp["info"].get("공고명", {}).get("value", ""), rv.get("checks", [])),
         "work": {"core": core, "numbers": [n for n, _ in Counter(n for r in reqs for n in r["numbers"]).most_common(10)]},
         "evaluation": {"total": ev["total"], "notes": ev["notes"],
                        "items": [{"name": e["name"], "score": e["score"], "kind": e["kind"], "shared": e["shared"],

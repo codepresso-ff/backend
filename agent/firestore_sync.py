@@ -18,6 +18,7 @@ Firestore 구조 (최상위 컬렉션에는 접두어 FIRESTORE_PREFIX, 기본 '
     rfp_analyses/{공고번호-차수}             STEP 03 RFP 분석(step03_RFP분석.json)
     notifications/{해시}                     알림함(notify/outbox.jsonl)
     site/summary                             사이트 목록(site_export의 list·personas)
+    site/company                             사이트 '회사 정보' 탭(company_export: 위키 핵심 값·충돌·작업 기록)
     site_details/{공고번호-차수}             사이트 공고별 요약·담당자 할 일·질의
     meta/sync                                마지막 동기화 시각·건수
 
@@ -214,6 +215,11 @@ def iter_site_docs() -> Iterator[tuple[str, dict]]:
     yield "site/summary", {"generated_at": data["generated_at"], "personas": data["personas"], "list": data["list"]}
     for nid, d in data["details"].items():
         yield f"site_details/{doc_id(nid)}", d
+    import company_export  # 회사 정보 탭(위키 핵심 값)
+    try:
+        yield "site/company", company_export.build()
+    except (Exception, SystemExit) as e:  # 위키가 없어도 공고 동기화는 계속
+        print(f"  ⚠ 회사 정보 생성 실패: {e}")
 
 
 # ---------------------------------------------------------------------------

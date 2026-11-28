@@ -112,7 +112,7 @@ def test_pre_decision_extract_then_approval_issues_requests(tmp=ROOT / "tests" /
         except SystemExit:
             pass
         out = q2.decide(str(folder), "참여", "테스트 결정자", "시험")        # 대표 승인
-        for f in ("step02_자격검토.md", "대표검토_요약.md"):
+        for f in ("step02_자격검토.md", "공고요약.md"):
             md = (tmp / "01_예시공고" / f).read_text(encoding="utf-8")
             assert "- [x] 참여" in md and "테스트 결정자" in md, f
         assert json.loads((tmp / "01_예시공고" / "step02_자격검토.json").read_text(encoding="utf-8"))["decision"]["value"] == "참여"
@@ -140,8 +140,34 @@ def test_source_links_open_originals():
     assert "## 원문 (공고 화면·첨부파일)" in text
     for m in re.finditer(r"\]\(<([^>]+)>\)", text):                                   # 모든 내 PC 링크가 열림
         assert (md.parent / unquote(m.group(1))).exists(), m.group(1)
-    brief = a.write_ceo_brief(md.parent, r, None).read_text(encoding="utf-8")
+    brief = a.write_notice_summary(md.parent, r, None).read_text(encoding="utf-8")
     assert "## 원문 바로가기" in brief and "제안요청서.hwpx" in brief
+
+
+def test_notice_summary_top_block():
+    """공고 요약: 한 줄 개요·종합 판정·3단(유리/리스크/확인)·제출까지·투입·평가 방식이 규칙대로 채워짐."""
+    import datetime as dt
+    assert a._josa("전남대학교", ("이", "가")) == "가" and a._josa("교육혁신본부", ("이", "가")) == "가" and a._josa("공단", ("이", "가")) == "이"
+    assert a._won_kr(140_000_000) == "1억 4,000만 원" and a._won_kr(47_200_000) == "4,720만 원" and a._won_kr(200_000_000) == "2억 원"
+    assert a.workdays_until(dt.date(2026, 11, 27), dt.date(2026, 12, 7)) == 6          # 금 → 다음다음 월, 주말 제외
+    reqs = [{"id": "R001", "text": "프로젝트 책임자(PM) 1인 이상을 지정하여야 함"},
+            {"id": "R002", "text": "전담 운영인력 2인 이상을 배치"},
+            {"id": "R004", "text": "보조강사는 최소 4인을 배치해야 하며"},
+            {"id": "R009", "text": "교수 25명 내외를 대상으로 총 250시간, 7주 과정 운영"}]
+    roles = a._roles(reqs)
+    assert roles["PM"]["n"] == 1 and roles["운영"]["n"] == 2 and roles["보조강사"] == {"n": 4, "plus": True, "basis": "R004"} and "강사" not in roles
+    assert a._target(reqs) == ("교수 25명 내외", "R009") and a._scale(reqs) == ["250시간", "7주"]
+    assert "보조강사" not in a._roles([{"id": "R037", "text": "대면 멘토링 28h 구성과 1개 트랙 25명 내외 운영"}])   # 인원 아닌 숫자
+    assert a._period("2027년 1월 ~ 2027년 12월", dt.date(2026, 12, 1)) != "27년간" and a._period("계약일로부터 1년간", None) == "1년간"
+    r, md = a.analyze(ROOT / "data" / "01_예시공고")
+    rv, _, _ = q2.review(ROOT / "data" / "01_예시공고", None)
+    S = a.build_summary(md.parent, r, rv, notice={}, today=dt.date(2026, 10, 20))
+    assert S["title"] == "공고 요약" and "「시민체감형" in S["one_line"] and "4,720만 원 규모" in S["one_line"]
+    assert S["verdict"]["label"] == rv["recommendation"]
+    assert S["footer"]["deadline"]["text"].startswith("D-13 · 작업일") and S["footer"]["evaluation"]["text"].startswith("기술 80 : 가격 20")
+    assert all(x["basis"] for k in ("advantages", "risks", "confirm") for x in S[k])     # 모든 줄에 근거
+    late = a.build_summary(md.parent, r, rv, notice={}, today=dt.date(2026, 11, 28))
+    assert late["footer"]["deadline"]["text"] == "마감 지남"
 
 
 def test_contacts_four_formats():

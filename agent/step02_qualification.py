@@ -880,14 +880,14 @@ def review_notice(bid_no: str, client=None, con=None, cdocs=None, facts_path: Pa
 
 
 def preview_rfp(folder: Path, api: dict | None, review_result: dict):
-    """대표 결정 전: STEP 03 ①~⑦ 추출 + 대표 검토 요약. 실패해도 자격 검토는 그대로 남깁니다."""
+    """대표 결정 전: STEP 03 ①~⑦ 추출 + 공고 요약. 실패해도 자격 검토는 그대로 남깁니다."""
     import step03_rfp_analyzer as s03
     try:
         rfp, rfp_md = s03.analyze(folder, api)
     except (Exception, SystemExit) as e:
         print(f"  ⚠ RFP 추출 실패({folder.name}): {e}")
         rfp, rfp_md = None, None
-    brief = s03.write_ceo_brief(OUTPUT_DIR / folder.name, rfp, review_result)
+    brief = s03.write_notice_summary(OUTPUT_DIR / folder.name, rfp, review_result)
     return rfp, rfp_md, brief
 
 
@@ -962,7 +962,7 @@ def decide(target: str, value: str, by: str, reason: str = "") -> dict:
         data["decision"] = rec
         json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     md_path.write_text(mark_decision_md(md_path.read_text(encoding="utf-8"), value, by, when, reason), encoding="utf-8")
-    brief = md_path.parent / "대표검토_요약.md"
+    brief = md_path.parent / "공고요약.md"
     if brief.exists():
         brief.write_text(mark_decision_md(brief.read_text(encoding="utf-8"), value, by, when, reason), encoding="utf-8")
     out = {"target": target, "decision": rec, "review": conv._rel(md_path), "rfp": None}
@@ -1022,7 +1022,7 @@ def main(argv=None) -> int:
     print(f"\n자격 검토표: {conv._rel(md_path)}")
     if rfp_md:
         print(f"RFP 분석서:  {conv._rel(rfp_md)} (대표 결정 전 추출본)")
-    print(f"대표 검토 요약: {conv._rel(brief)}")
+    print(f"공고 요약: {conv._rel(brief)}")
     return 0
 
 

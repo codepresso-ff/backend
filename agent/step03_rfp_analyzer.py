@@ -961,7 +961,7 @@ def render(R: dict, objs: dict, issued: bool) -> str:
         for who, lines in R["requests"].items():
             L += [f"### {who}", ""] + [f"- {x}" for x in lines] + [""]
     else:
-        L += ["> **대표 승인 후 생성합니다.** 대표가 `대표검토_요약.md`를 보고 `decide … 참여`로 확정하면 04-1·04-2·04-3 담당자 요청을 만들어 알림을 보냅니다.", ""]
+        L += ["> **대표 승인 후 생성합니다.** 대표가 `공고요약.md`를 보고 `decide … 참여`로 확정하면 04-1·04-2·04-3 담당자 요청을 만들어 알림을 보냅니다.", ""]
     return "\n".join(L)
 
 
@@ -1022,23 +1022,295 @@ def analyze(folder: Path, api: dict | None = None, issued: bool = False) -> tupl
 
 
 # ---------------------------------------------------------------------------
-# 대표 검토 요약 (대표가 참여를 정할 때 보는 한 장)
+# 공고 요약 (대표가 참여를 정할 때 보는 한 장 · 화면 '2-1 공고 상세'의 데이터)
+#   맨 위: 한 줄 개요 → 종합 판정 → 유리한 점 / 리스크·부담 / 결정 전 확인할 것 → 제출까지·투입·평가 방식
+#   아래: 근거(원문 바로가기, 사업 개요, 자격, 사업 내용, 평가, 준비 부담, 발주처 담당자, 결정 칸)
+#   규칙 기반으로 만들며 항목마다 근거(요구사항 ID, 검토 항목 ID, 평가항목)를 붙입니다. 회사 실적 판단은 STEP 00 확정값으로만.
 # ---------------------------------------------------------------------------
 
+SUMMARY_MD, SUMMARY_JSON = "공고요약.md", "공고요약.json"
+ATTN = ("미충족", "확인필요", "DB 최신화 필요")
+TARGET_RE = re.compile(r"(교수|교원|교직원|공무원|직원|임직원|재직자|근로자|대학생|학생|청년|시민|주민|교사|연구원|구직자|소상공인|창업자|관리자|리더)"
+                       r"[^\d.\n]{0,8}?(약\s*)?([\d,]{1,7})\s*(명|인)\s*(내외|이상|이내|규모)?")
+# 역할 이름과 인원 사이에 다른 숫자가 끼면(예: '멘토링 28h … 1개 트랙 25명') 인원으로 보지 않습니다.
+ROLE_RES = [("PM", re.compile(r"(PM|프로젝트\s*책임자|사업\s*책임자|총괄\s*책임자)[^.\n\d]{0,25}?(최소\s*)?(\d+)\s*(인|명)\s*(이상)?")),
+            ("운영", re.compile(r"(운영\s*인력|운영\s*요원|운영\s*담당|운영인력|코디네이터|운영진)[^.\n\d]{0,20}?(최소\s*)?(\d+)\s*(인|명)\s*(이상)?")),
+            ("보조강사", re.compile(r"(보조\s*강사|튜터|멘토(?!링))[^.\n\d]{0,15}?(최소\s*)?(\d+)\s*(인|명)\s*(이상)?")),
+            ("강사", re.compile(r"(?<!보조)(?<!보조 )(강사진|강사)[^.\n\d]{0,15}?(최소\s*)?(\d+)\s*(인|명)\s*(이상)?"))]
+EDU_RE = re.compile(r"교육|강의|교안|커리큘럼|교육과정|실습|수료|강사")
 
 def _pt(score) -> str:
     """배점 표시. 평가표에서 배점을 못 읽은 항목(None)은 '배점 미상'으로."""
     return f"{score:g}점" if isinstance(score, (int, float)) else "배점 미상"
 
 
-def write_ceo_brief(out_dir: Path, rfp: dict | None, review: dict | None) -> Path:
-    """자격 검토 + RFP 추출 결과를 대표가 1~2분 안에 읽을 수 있게 합칩니다."""
+def _josa(word: str, pair: tuple[str, str]) -> str:
+    """받침 있으면 pair[0], 없으면 pair[1] (예: ('이', '가'))."""
+    ch = (word or " ").rstrip(")」』 ")[-1:] or " "
+    if "가" <= ch <= "힣":
+        return pair[0] if (ord(ch) - 0xAC00) % 28 else pair[1]
+    return pair[0] if ch in "013678" else pair[1]
+
+
+def _won_kr(n: int | None) -> str:
+    if not n:
+        return ""
+    eok, man = divmod(round(n / 1e4), 10000)
+    if eok and man:
+        return f"{eok}억 {man:,}만 원"
+    return f"{eok}억 원" if eok else f"{man:,}만 원"
+
+
+def _amount(text: str) -> int | None:
+    m = re.search(r"([\d,]{5,})\s*원", text or "")
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def _deadline(info: dict) -> dt.datetime | None:
+    v = (info.get("제출마감") or {}).get("value", "")
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}):(\d{2}))?", v)
+    if not m:
+        return None
+    y, mo, d, h, mi = (int(x) if x else 0 for x in m.groups())
+    return dt.datetime(y, mo, d, h, mi)
+
+
+def workdays_until(today: dt.date, deadline: dt.date) -> int:
+    """오늘 다음 날부터 마감일까지 평일 수(주말 제외, 공휴일은 반영하지 않음)."""
+    return sum(1 for i in range(1, (deadline - today).days + 1) if (today + dt.timedelta(days=i)).weekday() < 5)
+
+
+def _period(text: str, start: dt.date | None) -> str:
+    text = text or ""
+    if m := re.search(r"(\d+)\s*개월", text):
+        return f"{m.group(1)}개월"
+    if m := re.search(r"(?<![\d'’.])(\d{1,2})\s*년\s*(간|이내)", text):   # '2027년' 같은 연도는 제외
+        return f"{m.group(1)}년간"
+    if (m := re.findall(r"(20\d{2})\s*[.년-]\s*(\d{1,2})\s*[.월-]\s*(\d{1,2})", text)) and start:
+        y, mo, d = map(int, m[-1])
+        months = max(1, round(((dt.date(y, mo, d) - start).days) / 30.4))
+        return f"약 {months}개월(~{y}.{mo:02d}.{d:02d})"
+    return ""
+
+
+def _roles(reqs: list[dict]) -> dict:
+    out = {}
+    for r in reqs:
+        for role, rx in ROLE_RES:
+            for m in rx.finditer(r["text"]):
+                n, plus = int(m.group(3)), bool(m.group(2) or m.group(5))
+                if n and n < 200 and n >= out.get(role, {}).get("n", 0):
+                    out[role] = {"n": n, "plus": plus, "basis": r["id"]}
+    return out
+
+
+def _target(reqs: list[dict], extra: str = "") -> tuple[str, str]:
+    best = Counter()
+    first = {}
+    for r in reqs + [{"id": "", "text": extra}]:
+        for m in TARGET_RE.finditer(r["text"]):
+            who, n = m.group(1), m.group(3).replace(",", "")
+            if not n.isdigit() or int(n) < 5:
+                continue
+            key = f"{who} {'약 ' if m.group(2) else ''}{int(n):,}명{(' ' + m.group(5)) if m.group(5) else ''}"
+            best[key] += 1
+            first.setdefault(key, r["id"])
+    if not best:
+        return "", ""
+    key = max(best, key=lambda k: (best[k], int(re.search(r"([\d,]+)명", k).group(1).replace(",", ""))))
+    return key, first[key]
+
+
+def _scale(reqs: list[dict]) -> list[str]:
+    text = " ".join(r["text"] for r in reqs)
+    out = []
+    hrs = [int(x.replace(",", "")) for x in re.findall(r"총\s*([\d,]{2,5})\s*시간", text)] or \
+          [int(x.replace(",", "")) for x in re.findall(r"([\d,]{2,5})\s*시간", text)]
+    if hrs and max(hrs) >= 8:
+        out.append(f"{max(hrs):,}시간")
+    rnd = [(int(n), u) for n, u in re.findall(r"(\d{1,3})\s*(차수|회차|기수|개\s*과정|개\s*반)", text)]
+    if rnd:
+        n, u = max(rnd)
+        if n >= 2:
+            out.append(f"{n}{u.replace(' ', '')}")
+    wk = [int(x) for x in re.findall(r"(\d{1,2})\s*주(?:간|차)?(?!년)", text)]
+    if wk and 2 <= max(wk) <= 52:
+        out.append(f"{max(wk)}주")
+    return out
+
+
+def _notice_row(out_dir: Path) -> dict:
+    m = re.search(r"(R\d{2}[A-Z]{2}\d{6,})", out_dir.name)
+    if not m:
+        return {}
+    try:
+        import step01_bid_collector as s01
+        con = s01.connect()
+        row = con.execute("SELECT * FROM notices WHERE bid_no=?", (m.group(1),)).fetchone()
+        con.close()
+        return {k: row[k] for k in row.keys() if k != "raw"} if row else {}
+    except Exception:
+        return {}
+
+
+def build_summary(out_dir: Path, rfp: dict | None, review: dict | None, notice: dict | None = None,
+                  today: dt.date | None = None) -> dict:
+    """공고 요약 데이터(화면 2-1과 공고요약.md가 같이 씁니다)."""
+    rv, rfp = review or {}, rfp or {}
+    notice = notice if notice is not None else _notice_row(out_dir)
+    today = today or dt.date.today()
+    info = rfp.get("info") or rv.get("info", {})
+    val = lambda k: (info.get(k) or {}).get("value", "")
+    org = notice.get("dminstt") or notice.get("ntce_instt") or next((c["org"] for c in rfp.get("contacts", []) if c.get("org")), "")
+    name = re.sub(r"\s+", " ", re.sub(r"[|]", " ", notice.get("name") or rfp.get("name") or val("공고명") or out_dir.name)).strip()
+    if org and (m := re.match(r"\(([^)]*)\)\s*", name)) and m.group(1).split()[0] in org:   # '(동의대학교 산학협력단) …' 앞 기관명 중복 제거
+        name = name[m.end():]
+    reqs = rfp.get("requirements", [])
+    checks = rv.get("checks", [])
+    ev = rfp.get("evaluation") or {"items": [], "total": None, "notes": []}
+    budget = notice.get("budget") or _amount(val("사업금액"))
+    dl = _deadline(info)
+    if not dl and notice.get("bid_clse_dt"):
+        dl = dt.datetime.fromisoformat(notice["bid_clse_dt"])
+
+    # 한 줄 개요
+    target, target_basis = _target(reqs)
+    scale = _scale(reqs)
+    period = _period(val("사업기간"), dl.date() if dl else today)
+    subj = org or "발주처"
+    one = f"{subj}{_josa(subj, ('이', '가'))} "
+    one += f"{target}{_josa(target, ('을', '를'))} 대상으로 " if target else ""
+    one += f"「{name}」" + (f"({' · '.join(scale)})" if scale else "")
+    one += f"{_josa(name, ('을', '를'))} {period} 수행하는" if period else f"{_josa(name, ('을', '를'))} 수행하는"
+    one += f" {_won_kr(budget)} 규모 사업" if budget else " 사업"
+
+    # 종합 판정
+    by = lambda st: [c for c in checks if c["status"] == st]
+    verdict = {"label": rv.get("recommendation", "자격 검토 전"),
+               "unmet": [c["name"] for c in by("미충족")],
+               "check": [c["name"] for c in by("확인필요")],
+               "stale": [c["name"] for c in by("DB 최신화 필요")]}
+
+    # 평가 비율·발표
+    m = re.search(r"기술\s*(\d+)\s*[:：]\s*가격\s*(\d+)", val("평가비율"))
+    tech, price = (int(m.group(1)), int(m.group(2))) if m else (None, None)
+    if tech is None and ev.get("total"):   # 공고에 비율이 없으면 평가표의 가격 항목으로 계산
+        p = sum(e["score"] or 0 for e in ev["items"] if re.search(r"가격|계약예규", e["name"]))
+        if p:
+            tech, price = int(ev["total"] - p), int(p)
+    qual = sum(e["score"] or 0 for e in ev["items"] if e["kind"] == "정성")
+    quant = [e for e in ev["items"] if e["kind"] == "정량" and e.get("score")]
+    pres_q = [q for q in (rfp.get("specs") or {}).get("발표", [])] + \
+             [{"quote": s["구분"] + " " + s["일시"]} for s in rfp.get("schedule", []) if re.search(r"발표|제안설명", s["구분"])]
+    if any(re.search(r"생략|없음|미실시|서면\s*평가로\s*대체", q["quote"]) for q in pres_q):
+        pres = "없음"
+    elif pres_q:
+        pres = "있음"
+    else:
+        pres = "명시 없음"
+
+    roles = _roles(reqs)
+    edu = any(EDU_RE.search(r["text"]) for r in reqs)
+    dday = (dl.date() - today).days if dl else None
+    wd = workdays_until(today, dl.date()) if dl and dday >= 0 else None
+
+    adv, risk, conf = [], [], []
+    if notice.get("grade") in ("A", "B"):
+        adv.append({"text": f"회사 사업 라인 '{notice.get('lines') or '-'}'과 일치 ({notice['grade']}등급 · 추천도 {notice.get('priority') or 0:g})",
+                    "basis": "STEP 01 " + (notice.get("matched") or "")})
+    free = [lbl for cid, lbl in (("Q3", "면허"), ("Q5", "지역"), ("Q6", "실적"), ("Q7", "신용등급")) if any(c["id"] == cid and c["status"] == "해당 없음" for c in checks)]
+    if checks and not verdict["unmet"] and len(free) >= 2:
+        adv.append({"text": f"참가 자격 문턱 낮음 — {'·'.join(free)} 제한 없음", "basis": "STEP 02 " + ", ".join(c["id"] for c in checks if c["status"] == "해당 없음")[:60]})
+    if tech and qual and qual / tech >= 0.6:
+        top = [e["name"] for e in sorted((e for e in ev["items"] if e["kind"] == "정성" and e.get("score")), key=lambda e: -e["score"])[:2]]
+        adv.append({"text": f"기술 평가 {tech}점 중 정성 {qual:g}점 — 제안 내용({'·'.join(t[:12] for t in top)})으로 승부 가능", "basis": "① 평가기준표"})
+    if price is not None and price <= 10:
+        adv.append({"text": f"가격 비중 {price}% — 가격보다 기술 평가가 당락을 가름", "basis": "평가비율"})
+    if wd is not None and wd >= 10:
+        adv.append({"text": f"제출까지 작업일 {wd}일 — 준비 기간 여유", "basis": "제출마감"})
+
+    if wd is not None and 0 <= wd <= 7:
+        risk.append({"text": f"제출까지 작업일 {wd}일 — 일정 촉박", "basis": "제출마감"})
+    if (s := roles.get("강사")) and s["n"] >= 3 or (s := roles.get("보조강사")) and s["n"] >= 3:
+        parts = [f"{k} {v['n']}명{' 이상' if v['plus'] else ''}" for k, v in roles.items() if k in ("강사", "보조강사")]
+        risk.append({"text": f"{' · '.join(parts)} 확보 필요", "basis": ", ".join(v["basis"] for k, v in roles.items() if k in ("강사", "보조강사"))})
+    big = [x for x in scale if re.match(r"([\d,]+)시간", x) and int(x.split("시간")[0].replace(",", "")) >= 100 or re.match(r"\d+(차수|회차|기수)", x) and int(re.match(r"\d+", x).group()) >= 10]
+    if big:
+        risk.append({"text": f"교육 규모 {' · '.join(big)} — 운영 인력·일정 부담", "basis": "③ 과업 요구사항"})
+    if len(reqs) >= 80:
+        risk.append({"text": f"과업 요구사항 {len(reqs)}건 — 제안서 대응 분량 큼", "basis": "③ 과업 요구사항"})
+    for c in checks:
+        if c["status"] == "유의" and len(risk) < 5:
+            risk.append({"text": f"{c['name']} — {re.split(r'[.。]', c['reason'])[0][:60]}", "basis": f"STEP 02 {c['id']}"})
+    if notice.get("caution"):
+        risk.append({"text": f"주의 키워드: {notice['caution']}", "basis": "STEP 01"})
+    if pres == "있음":
+        risk.append({"text": "발표 평가 있음 — 발표 자료·발표자 준비", "basis": "일정·제출 규격"})
+
+    for c in checks:
+        if c["status"] in ATTN:
+            conf.append({"text": f"{c['name']} ({c['status']})" + (f" — {c['owner']}" if c.get("owner") else ""), "basis": f"STEP 02 {c['id']}"})
+    if quant and not rv.get("step00_connected"):
+        conf.append({"text": f"정량 실적 {sum(e['score'] or 0 for e in quant):g}점 — 회사 실적(STEP 00)과 채점 구간 대조", "basis": "① " + ", ".join(e["name"][:14] for e in quant[:3])})
+    qs = rfp.get("questions", [])
+    qd = next((r["deadline"] for r in rfp.get("inquiry_rules", []) if r["deadline"]), "")
+    if qs:
+        conf.append({"text": f"발주처 질의 {len(qs)}건" + (f" — 질의 마감 {qd[5:].replace('-', '.')}" if qd else ""), "basis": "⑥ 질의 목록"})
+    for n in ev.get("notes", []):
+        conf.append({"text": f"평가표 확인: {n}", "basis": "① 평가기준표"})
+    if rfp and not any(c["구분"] == "제출서류" for c in rfp.get("submission_checklist", [])):
+        conf.append({"text": "제출서류 목록을 찾지 못함 — 공고 원문 확인", "basis": "② 제출서류"})
+
+    teams = ["사업운영팀"] + (["교육기획팀"] if edu else []) + ["경영지원팀"]
+    order = ["PM", "운영", "강사", "보조강사"]
+    staff = " · ".join(f"{k} {roles[k]['n']}{'+' if roles[k]['plus'] else ''}" for k in order if k in roles)
+    return {
+        "title": "공고 요약", "generated_at": dt.datetime.now().isoformat(timespec="seconds"), "basis_date": today.isoformat(),
+        "notice": out_dir.name, "name": name, "org": org, "budget": budget, "url": notice.get("url", ""),
+        "one_line": one, "one_line_basis": [b for b in (target_basis,) if b],
+        "verdict": verdict,
+        "advantages": adv[:4], "risks": risk[:4], "confirm": conf[:4],
+        "more": {"advantages": adv[4:], "risks": risk[4:], "confirm": conf[4:]},
+        "footer": {
+            "deadline": {"at": dl.isoformat(sep=" ", timespec="minutes") if dl else "", "d_day": dday, "workdays": wd,
+                         "text": (f"D-{dday} · 작업일 {wd}일" if dday is not None and dday >= 0 else "마감 지남") if dl else "확인 필요"},
+            "prep": {"teams": teams, "text": f"{len(teams)}개 팀 · 각 1명"},
+            "award": {"roles": roles, "text": staff or "RFP에 인력 수 명시 없음"},
+            "evaluation": {"tech": tech, "price": price, "presentation": pres,
+                           "text": (f"기술 {tech} : 가격 {price}" if tech is not None else f"총점 {ev['total']:g}" if ev.get("total") else "확인 필요") + f" · 발표 {pres}"},
+        },
+    }
+
+
+def _summary_top(S: dict) -> list[str]:
+    v, f = S["verdict"], S["footer"]
+    cnt = [f"자격 미충족 {len(v['unmet'])}" + (f" ({', '.join(v['unmet'])})" if v["unmet"] else ""),
+           f"확인필요 {len(v['check'])}" + (f" ({', '.join(v['check'])})" if v["check"] else ""),
+           f"DB 최신화 필요 {len(v['stale'])}" + (f" ({', '.join(v['stale'])})" if v["stale"] else "")]
+    gen = dt.datetime.fromisoformat(S["generated_at"]).strftime("%m.%d %H:%M")
+    L = [f"# 공고 요약: {S['name']}", "",
+         f"> Agent 작성 · {gen} · 자격 검토 + RFP 분석 기준 · 근거는 아래 각 섹션 원문. 참여 여부는 대표가 정합니다.", "",
+         "**한 줄 개요**", "", S["one_line"], "",
+         f"**종합 · {v['label']}** — " + " · ".join(cnt), ""]
+    L += ["| 유리한 점 | 리스크·부담 | 결정 전 확인할 것 |", "|---|---|---|"]
+    cols = [S["advantages"], S["risks"], S["confirm"]]
+    for i in range(max(1, *(len(c) for c in cols))):
+        cell = lambda c: _md(f"{c[i]['text']} ({c[i]['basis']})") if i < len(c) else ("-" if i == 0 else "")
+        L.append("| " + " | ".join(cell(c) for c in cols) + " |")
+    L += ["", "| 제출까지 | 예상 투입 (제안 단계) | 수주 시 투입 | 평가 방식 |", "|---|---|---|---|",
+          f"| {f['deadline']['text']} | {f['prep']['text']} ({'·'.join(f['prep']['teams'])}) | {f['award']['text']} | {f['evaluation']['text']} |", "",
+          f"> 작업일은 주말만 빼고 셉니다(공휴일 미반영). 기준일 {S['basis_date']}.", "", "---", "", "# 근거", ""]
+    return L
+
+
+def write_notice_summary(out_dir: Path, rfp: dict | None, review: dict | None, notice: dict | None = None) -> Path:
+    """공고 요약(공고요약.md + 공고요약.json): 맨 위 결정용 한 장 + 아래 근거 섹션."""
     rv = review or {}
     info = (rfp or {}).get("info") or rv.get("info", {})
-    name = (rfp or {}).get("name") or info.get("공고명", {}).get("value", out_dir.name)
-    L = [f"# 대표 검토 요약: {name}", "",
-         f"> 생성 {dt.datetime.now().isoformat(timespec='seconds')} · 자격 검토표 `step02_자격검토.md` · RFP 분석서 `step03_RFP분석.md`",
-         "> 참여 여부는 대표가 정합니다. 아래는 결정에 필요한 내용만 모은 것이고, 근거는 두 문서에 있습니다.", ""]
+    S = build_summary(out_dir, rfp, review, notice)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / SUMMARY_JSON).write_text(json.dumps(S, ensure_ascii=False, indent=2), encoding="utf-8")
+    L = _summary_top(S)
     src = (rfp or {}).get("sources") or {}
     links = [q2.md_link("자격 검토표", out_dir / "step02_자격검토.md", out_dir)]
     if rfp:
@@ -1114,9 +1386,15 @@ def write_ceo_brief(out_dir: Path, rfp: dict | None, review: dict | None) -> Pat
     L += ["## 대표 결정", "", "- [ ] 참여  - [ ] 불참  - [ ] 보류", "- 사유:", "- 결정일·결정자:", "",
           f"> 결정 기록: `python agent/step02_qualification.py decide {tgt} 참여 --by 이름 --reason \"사유\"` (불참·보류도 같은 방식). "
           "참여로 정하면 04-1·04-2·04-3 담당자 요청이 만들어지고 알림이 나갑니다.", ""]
-    path = out_dir / "대표검토_요약.md"
+    path = out_dir / SUMMARY_MD
     path.write_text("\n".join(L), encoding="utf-8")
+    old = out_dir / "대표검토_요약.md"  # 이전 이름의 파일은 정리
+    if old.exists():
+        old.unlink()
     return path
+
+
+write_ceo_brief = write_notice_summary  # 이전 이름 호환
 
 
 # ---------------------------------------------------------------------------

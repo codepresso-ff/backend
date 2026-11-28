@@ -239,7 +239,9 @@ def judge_with_db(c: Check, facts: CompanyFacts, key: str, basis_date: dt.date |
     c.owner = owner
     if facts.connected:
         found = facts.lookup(key)
-        if not found:
+        if not found:  # DB에 아직 없는 항목은 원자료 후보라도 붙여 담당자가 확인할 수 있게
+            hits = docs.search(fallback, include_people=include_people)
+            c.company = [f"[원자료 후보] {h.file} L{h.line}: {h.short()}" for h in hits]
             c.status, c.reason = CHECK, f"STEP 00 DB에 '{key}' 항목이 없습니다. 보유 여부를 확인해 DB에 등록해야 합니다"
             return
         stale = []

@@ -1025,6 +1025,11 @@ def analyze(folder: Path, api: dict | None = None, issued: bool = False) -> tupl
 # ---------------------------------------------------------------------------
 
 
+def _pt(score) -> str:
+    """배점 표시. 평가표에서 배점을 못 읽은 항목(None)은 '배점 미상'으로."""
+    return f"{score:g}점" if isinstance(score, (int, float)) else "배점 미상"
+
+
 def write_ceo_brief(out_dir: Path, rfp: dict | None, review: dict | None) -> Path:
     """자격 검토 + RFP 추출 결과를 대표가 1~2분 안에 읽을 수 있게 합칩니다."""
     rv = review or {}
@@ -1086,11 +1091,11 @@ def write_ceo_brief(out_dir: Path, rfp: dict | None, review: dict | None) -> Pat
             L.append("- 과업 수치: " + ", ".join(n for n, _ in nums.most_common(10)))
         L += ["", "## 4. 평가 방식", ""]
         L.append(f"- 총점 {ev['total']:g}점" + (" (배점 검산 일치)" if ev["total"] and not ev["notes"] else f" ⚠ {'; '.join(ev['notes'])}") if ev["total"] else "- 평가기준표를 찾지 못함")
-        L += [f"- {e['name']} {e['score']:g}점 ({e['kind']})" + (" — 영역 배점 공유" if e.get("shared") else "") for e in items[:4]]
+        L += [f"- {e['name']} {_pt(e['score'])} ({e['kind']})" + (" — 영역 배점 공유" if e.get("shared") else "") for e in items[:4]]
         quant = [e for e in ev["items"] if e["kind"] == "정량"]
         if quant:
             L.append("- 정량평가(증빙으로 채점):")
-            L += [f"  - {e['name'][:40]} {e['score']:g}점 — " + " / ".join(d[:50] for d in e["details"][:2]) for e in quant]
+            L += [f"  - {e['name'][:40]} {_pt(e['score'])} — " + " / ".join(d[:50] for d in e["details"][:2]) for e in quant]
         chk = [c for c in rfp["submission_checklist"] if c["구분"] == "제출서류"]
         kinds = Counter(c["유형"] for c in chk)
         L += ["", "## 5. 준비 부담", "",

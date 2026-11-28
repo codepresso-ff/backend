@@ -15,6 +15,12 @@ Linux 서버에서 매일 08:00(한국 시간)에 STEP 01~03을 돌리고, 결�
 
 ## Firestore 구조
 
+정합성 확인 앱(`factcheck-s05-e871f5`)과 같은 `(default)` DB를 씁니다(추가 DB는 결제가 필요해 쓰지 않음).
+그 앱의 `facts`·`logs`와 섞이지 않게 **최상위 컬렉션 이름에 `proposal_`을 붙입니다**(`.env`의 `FIRESTORE_PREFIX`).
+아래 표는 접두어를 뺀 이름입니다. 실제 경로는 `proposal_notices/{공고번호}`, `proposal_meta/sync`처럼 됩니다. 하위 컬렉션(`history`, `attachments`, `chunks`)에는 접두어가 붙지 않습니다.
+
+STEP 02 자격 검토가 쓰는 기준 데이터는 같은 DB의 `facts`(사람이 확정한 값)를 `agent/step00_facts_export.py`가 읽어 `data/step00_facts.json`으로 만듭니다. 이 Agent는 `facts`·`logs`에 쓰지 않습니다.
+
 | 경로 | 내용 | 원본 |
 |---|---|---|
 | `notices/{공고번호}` | 공고 한 건(등급, 우선순위, 상태, 마감, `raw`는 API 원문 맵, `nid`=공고번호-차수) | SQLite `notices` |
@@ -82,16 +88,14 @@ chmod 600 .env
 ## 보안
 
 - 서비스 계정 키는 Firestore 전체 권한입니다. 커밋·공유하지 말고 서버에만 둡니다(`.gitignore`와 pre-commit 훅이 `*firebase-adminsdk*.json`, `service-account*.json`, `secrets/`를 막습니다).
-- `notices`의 `ofcl_name·ofcl_tel·ofcl_email`, `rfp_analyses`의 `contacts`에는 공고 담당자 연락처가 들어 있습니다. Firestore 보안 규칙에서 로그인한 회사 사용자만 읽게 하고, 쓰기는 막으세요(서버는 Admin SDK라 규칙과 상관없이 씁니다).
+- `proposal_notices`의 `ofcl_name·ofcl_tel·ofcl_email`, `proposal_rfp_analyses`의 `contacts`에는 공고 담당자 연락처가 들어 있습니다.
+- 정합성 확인 앱의 규칙 파일(`ff/verify-app/firestore.rules`, 배포본과 같다고 가정)은 `facts`·`logs`만 열어 두므로, `proposal_*` 컬렉션은 앱 사용자가 읽을 수 없습니다(서버는 Admin SDK라 규칙과 상관없이 씁니다).
+- **`match /{document=**}` 같은 전체 허용 규칙을 이 프로젝트에 배포하지 마세요.** 정합성 확인 앱의 `facts`·`logs` 보호 규칙이 무력해집니다.
+- 프론트가 읽어야 할 때는 `ff/verify-app/firestore.rules`에 `proposal_` 경로만 따로 추가해 배포합니다. 예:
   ```
-  rules_version = '2';
-  service cloud.firestore {
-    match /databases/{db}/documents {
-      match /{document=**} {
-        allow read: if request.auth != null;   // 회사 도메인만 허용하려면 request.auth.token.email 조건 추가
-        allow write: if false;
-      }
-    }
+  match /{coll}/{doc=**} {
+    allow read: if coll.matches('proposal_.*') && request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    allow write: if false;
   }
   ```
-  대표 결정·담당자 업무처럼 프론트가 쓰는 컬렉션을 만들면 그 경로만 따로 쓰기를 엽니다.
+  (이 프로젝트는 익명 로그인을 허용하므로 익명 사용자는 빼야 합니다.)

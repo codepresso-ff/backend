@@ -7,7 +7,9 @@ data/output/ 파일에서 일합니다. 이 모듈은 실행이 끝난 뒤 그 �
   - 문서마다 내용 해시를 SQLite의 firestore_sync 표에 남겨, 바뀌지 않은 문서는 다시 쓰지 않습니다(쓰기 비용 절약).
   - 원칙 7(지우지 않고 상태로 남김)에 따라 Firestore 문서를 지우지 않습니다.
 
-Firestore 구조
+Firestore 구조 (최상위 컬렉션에는 접두어 FIRESTORE_PREFIX, 기본 'proposal_'이 붙습니다)
+    정합성 확인 앱과 같은 (default) DB를 쓰므로 그 앱의 facts·logs와 섞이지 않게 이름을 나눕니다.
+    아래 이름은 접두어를 뺀 것입니다. 실제로는 proposal_notices, proposal_runs, … 입니다.
     notices/{공고번호}                       공고(notices 표 한 행, raw는 맵으로)
     notices/{공고번호}/history/{id}          변경 이력(notice_history)
     notices/{공고번호}/attachments/{id}      첨부(attachments)
@@ -24,6 +26,7 @@ Firestore 구조
 
 인증
     .env(또는 환경변수)에 FIREBASE_CREDENTIALS=서비스 계정 키 JSON 경로, 필요하면 FIREBASE_PROJECT_ID.
+    FIRESTORE_DATABASE(기본 '(default)'), FIRESTORE_PREFIX(기본 'proposal_')로 저장 위치를 바꿀 수 있습니다.
     키 JSON은 저장소 밖(예: /etc/proposal-agent/firebase.json)에 두고 커밋하지 않습니다.
 
 사용법
@@ -57,6 +60,20 @@ OUTBOX = s01.OUTBOX
 MAX_DOC_BYTES = 900_000     # Firestore 문서 한도 1MiB보다 여유 있게
 CHUNK_CHARS = 250_000       # 조각 하나의 JSON 문자 수(한글 3바이트 기준 1MB 미만)
 BATCH_SIZE = 400            # Firestore 일괄 쓰기 한도 500
+
+DEFAULT_PREFIX = "proposal_"
+
+
+def prefix() -> str:
+    """최상위 컬렉션 접두어(FIRESTORE_PREFIX). 빈 값으로 두려면 환경변수에 FIRESTORE_PREFIX=- 를 줍니다."""
+    v = os.environ.get("FIRESTORE_PREFIX") or s01._read_env_file().get("FIRESTORE_PREFIX") or DEFAULT_PREFIX
+    return "" if v == "-" else v
+
+
+def with_prefix(path: str, pre: str | None = None) -> str:
+    """'notices/R1/history/3' → 'proposal_notices/R1/history/3' (하위 컬렉션 이름은 그대로)."""
+    return (prefix() if pre is None else pre) + path
+
 
 STATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS firestore_sync (
@@ -204,8 +221,14 @@ def iter_site_docs() -> Iterator[tuple[str, dict]]:
 # ---------------------------------------------------------------------------
 
 
-def _client():
-    """firebase-admin으로 Firestore 클라이언트를 만듭니다(서버에만 설치하면 되도록 여기서 불러옴)."""
+def database_id() -> str:
+    """올릴 Firestore DB 이름(FIRESTORE_DATABASE, 기본 '(default)')."""
+    return os.environ.get("FIRESTORE_DATABASE") or s01._read_env_file().get("FIRESTORE_DATABASE") or "(default)"
+
+
+def _client(database: str | None = None):
+    """firebase-admin으로 Firestore 클라이언트를 만듭니다(서버에만 설치하면 되도록 여기서 불러옴).
+    인증: FIREBASE_CREDENTIALS(서비스 계정 키) 또는 ADC(gcloud auth application-default login)."""
     try:
         import firebase_admin
         from firebase_admin import credentials, firestore
@@ -222,16 +245,17 @@ def _client():
         else:  # GOOGLE_APPLICATION_CREDENTIALS 또는 GCP 서버의 기본 계정
             cred = credentials.ApplicationDefault()
         firebase_admin.initialize_app(cred, {"projectId": project} if project else None)
-    return firestore.client()
+    return firestore.client(database_id=database or database_id())
 
 
 def collect_docs(con: sqlite3.Connection, site: bool = True) -> list[tuple[str, dict]]:
     docs = [*iter_db_docs(con), *iter_output_docs(), *iter_outbox_docs()]
     if site:
         docs += list(iter_site_docs())
+    pre = prefix()
     out = []
     for path, data in docs:
-        out += split_big(path, to_fs(data))
+        out += split_big(with_prefix(path, pre), to_fs(data))
     return out
 
 
@@ -276,7 +300,7 @@ def sync(full: bool = False, dry_run: bool = False, site: bool = True, con: sqli
         con.commit()
         stats["written"] += len(chunk)
     stats["finished_at"] = dt.datetime.now().isoformat(timespec="seconds")
-    db.document("meta/sync").set(to_fs(stats))
+    db.document(with_prefix("meta/sync")).set(to_fs(stats))
     if own:
         con.close()
     return stats

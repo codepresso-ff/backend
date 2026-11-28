@@ -20,6 +20,8 @@ fi
 
 {
   echo "=== $(date '+%F %T') 정기 실행 시작"
+  # STEP 00 기준 데이터(정합성 확인 앱 facts) 최신화. 실패하면 이전 data/step00_facts.json을 그대로 씀
+  "$PY" agent/step00_facts_export.py || echo "⚠ 기준 데이터 내보내기 실패 - 이전 파일 사용"
   "$PY" agent/step01_bid_collector.py collect --daily
   rc_collect=$?
   "$PY" agent/firestore_sync.py

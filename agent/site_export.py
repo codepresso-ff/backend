@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import step01_bid_collector as s01  # noqa: E402
+from step03_rfp_analyzer import _pt as s03_pt  # noqa: E402  배점 None 안전 표시
 
 PROJECT = s01.PROJECT
 OUT = s01.DATA_DIR / "site" / "site_data.json"
@@ -82,7 +83,7 @@ def _tasks(rfp: dict) -> list[dict]:
     add("admin", "제출서류 재사용/발급 판단", f"제출서류 {len(chk)}건 중 발급 {len(issued)}건, 서식 {len(forms)}건. 유효기간이 남은 서류는 재사용합니다.",
         issued[:8] + ([f"(서식) {x}" for x in forms[:4]]))
     add("admin", "정량평가 대비 실적 집계", "STEP 00 확정값으로 평가표 채점 구간에 맞춰 집계합니다." if quant else "정량평가 항목이 없습니다.",
-        [f"{e['name'][:40]} {e['score']:g}점 — {' / '.join(e['details'][:2])[:90]}" for e in quant])
+        [f"{e['name'][:40]} {s03_pt(e['score'])} — {' / '.join(e['details'][:2])[:90]}" for e in quant])
     add("admin", "참여인력 이력·재직증명", f"인력 요건 {len(ppl)}건. 이력은 공고일 기준으로 작성합니다.", [f"{r['id']} {r['text'][:60]}" for r in ppl[:5]])
     if con:
         add("admin", "서류·계약 문의처 확인", "발급·계약 관련 문의는 공고의 계약 담당에게.", [fmt(c) for c in con])
@@ -90,7 +91,7 @@ def _tasks(rfp: dict) -> list[dict]:
     add("biz", "발주처 질의 발송", f"질의 초안 {len(rfp['questions'])}건" + (f", 질의 마감 {qd}" if qd else "") + ". 검토 후 직접 보냅니다.",
         [f"{q['id']} {q['type']}" for q in rfp["questions"]])
     add("biz", "차별화 방향 선택", "배점 큰 평가항목과 뒷받침 근거를 보고 정합니다(사람이 결정).",
-        [f"{e['name'][:40]} {e['score']:g}점" for e in big])
+        [f"{e['name'][:40]} {s03_pt(e['score'])}" for e in big])
     add("biz", "목차별 초안 작성", f"발주처 목차 {len(rfp['toc'])}항목 기준, 숫자는 DB 태그로만. 목차 미배정 요구사항 {unmapped}건 배치.")
     add("biz", "04-1·04-2 통합, 제출 규격 맞춤", "페이지 수·글자 크기·용량·블라인드 규격 점검.",
         [f"{k}: {v[0]['quote'][:70]}" for k, v in specs.items() if k in ("페이지 수", "글자 크기", "용량", "블라인드")])

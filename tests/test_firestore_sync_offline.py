@@ -78,6 +78,16 @@ def test_output_and_outbox_docs():
         assert len(ev) == 1 and ev[0][1]["read"] is False
 
 
+def test_prefix_separates_collections():
+    assert fs.with_prefix("notices/R1/history/3", "proposal_") == "proposal_notices/R1/history/3"
+    assert fs.with_prefix("meta/sync", "") == "meta/sync"
+    assert fs.DEFAULT_PREFIX == "proposal_"
+    docs = fs.collect_docs(_con(), site=False)
+    pre = fs.prefix()
+    assert docs and all(p.startswith(pre) for p, _ in docs)
+    assert not any(p.split("/")[0] in ("facts", "logs") for p, _ in docs)  # 정합성 확인 앱 컬렉션과 안 겹침
+
+
 def test_plan_only_changed():
     con = _con()
     docs = [(p, fs.to_fs(d)) for p, d in fs.iter_db_docs(con)]

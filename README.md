@@ -104,6 +104,17 @@ flowchart LR
 
 ---
 
+## LLM Wiki 자동 반영 (`agent/wiki_ingest.py`)
+
+회사 자료 위키(`../ff/llm-wiki`)에 새 문서를 Claude API로 반영합니다. 위키 규칙은 `ff/llm-wiki/CLAUDE.md`이고, 그 5.1 Ingest 순서를 그대로 따릅니다. 자세한 설명은 [docs/wiki_ingest.md](docs/wiki_ingest.md).
+
+1. 새 문서를 `ff/llm-wiki/inbox/`에 넣습니다.
+2. `python agent/wiki_ingest.py run` — 위키 복사본(`ff/.wiki-runs/<id>/`)에서 Claude가 문서 등록 → 청크 → 페이지 작성 → cite·index·lint를 문제 0까지 반복합니다. 실제 위키는 바뀌지 않습니다.
+3. `ff/.wiki-runs/<id>/changes.diff`와 `report.json`을 사람이 검토합니다.
+4. `python agent/wiki_ingest.py apply <id> [--upload]` 또는 `reject <id> --reason "..."`.
+
+충돌 값은 정하지 않고 conflict 페이지(`기준데이터미등록`)로만 표시합니다. 정합성 확인 앱 등록은 사람이 승인한 뒤 합니다.
+
 ## STEP 00 연동 (별도 작업)
 
 STEP 00(기업 공통 DB)은 다른 작업에서 만들고 있습니다. 이 저장소가 STEP 00에 기대하는 것은 다음과 같습니다. 인터페이스가 정해지면 이 절을 갱신합니다.
@@ -553,6 +564,7 @@ Python 3.9 이상이 필요합니다. Agent별 실행 옵션은 `docs/`의 각 �
 | 05 | A08 수치 검증 | ⬜ 미구현 |
 | 06 | A09 제출 검수 | ⬜ 미구현 |
 | 07 | A10 회고 | ⬜ 미구현 |
+| - | 위키 자동 반영 | ✅ `wiki_ingest.py` run(위키 복사본에서 Claude 도구 사용, lint 0까지)·apply·reject, 오프라인 테스트 · ⬜ 사이트 검토 화면, 매일 실행 연결 |
 | - | 알림 모듈, 대시보드 | ⬜ 알림은 `data/notify/outbox.jsonl`까지 · 대시보드는 시연 사이트로 대신 |
 
 **시연 기준**: 과제 시연은 배포된 예시 공고(대학 교육 용역: 입찰공고문, 제안요청서, 제출서식)로 합니다. 예시 공고 1건이 STEP 02 → 03 → 04 → 05까지 근거와 함께 흘러가는 것을 우선 목표로 둡니다.

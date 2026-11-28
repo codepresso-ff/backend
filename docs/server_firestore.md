@@ -31,7 +31,7 @@ STEP 02 자격 검토가 쓰는 기준 데이터는 같은 DB의 `facts`(사람�
 | `rfp_analyses/{공고번호-차수}` | STEP 03 RFP 분석 | `data/output/<폴더>/step03_RFP분석.json` |
 | `notifications/{해시}` | 알림(대표 검토 요청, 정정, 인증키 만료 등). `read: false`로 시작 | `data/notify/outbox.jsonl` |
 | `site/summary` | 사이트 공고 목록 | `site_export.py` |
-| `site/company` | 사이트 '회사 정보' 탭: 위키 엔티티 핵심 값·충돌 페이지·작업 기록 | `company_export.py` (위키 `LLM_WIKI_DIR`) |
+| `site/company` | 사이트 회사 정보·자료 DB: 위키 엔티티 핵심 값·충돌 페이지·작업 기록·보유 자료 목록(유효기간) | `company_export.py` (위키 `LLM_WIKI_DIR`) |
 | `site_details/{공고번호-차수}` | 사이트 공고별 요약·담당자 할 일·질의 | `site_export.py` |
 | `meta/sync` | 마지막 동기화 시각과 건수 | — |
 

@@ -59,6 +59,41 @@ def parse_log(text: str, limit: int = 30) -> list[dict]:
     return list(reversed(out))[:limit]
 
 
+DOC_GROUPS = ("증빙", "회사자료", "인력", "커리큘럼", "지난제안서", "결과", "작성참고")  # 회사 자료만(과제·공고 문서 제외)
+DATE = re.compile(r"(\d{4})[-.](\d{1,2})[-.](\d{1,2})")
+
+
+def documents(groups: list[dict], mf: dict) -> list[dict]:
+    """사이트 '자료 DB' 목록: 위키 원본 문서(대외비 제외) + 인증 페이지의 유효기간·원본 유무.
+    valid_until: 인증 페이지 '유효기간' 값의 마지막 날짜. missing: 위키가 '확인서 없음'으로 적은 증빙."""
+    titles = {}
+    for pg in wc.load_pages():
+        if pg["type"] == "source":
+            titles[pg["path"].split("/")[-1]] = pg["title"]
+    certs = [pg for g in groups if g["key"] == "cert" for pg in g["pages"]]
+    out = []
+    for slug, m in mf.items():
+        if m.get("visibility") == "대외비" or m.get("group") not in DOC_GROUPS:
+            continue
+        out.append({"doc": slug, "title": titles.get(slug, slug), "path": m["path"].replace("교육생배포/", ""), "group": m["group"],
+                     "format": m.get("format", ""), "authority": m.get("authority"), "visibility": m.get("visibility"), "chunks": m.get("chunks")})
+    by = {d["doc"]: d for d in out}
+    for pg in certs:
+        own = [s["doc"] for s in pg["sources"] if s["doc"].startswith(("cert-", "award-"))]
+        for it in pg["items"]:
+            if "유효기간" in it["label"]:
+                dates = DATE.findall(it["value"])
+                if dates:
+                    y, mo, d = dates[-1]
+                    for slug in own:
+                        if slug in by:
+                            by[slug] |= {"valid_until": f"{y}-{int(mo):02d}-{int(d):02d}", "valid_text": it["value"], "cert": pg["title"]}
+            if it["value"].startswith("없음") and re.search(r"확인서|증명서|원본", it["label"] + it["status"]):
+                out.append({"doc": pg["path"].split("/")[-1], "title": pg["title"] + " 확인서", "path": "", "group": "증빙", "format": "",
+                            "authority": None, "visibility": "내부", "chunks": 0, "missing": True, "valid_text": it["status"], "cert": pg["title"]})
+    return out
+
+
 def build() -> dict:
     pages = wc.load_pages()
     if not pages:
@@ -101,7 +136,7 @@ def build() -> dict:
                               "decider": meta.get("decider", ""), "updated": meta.get("updated", "")})
     log_p = wc.wiki_dir() / "wiki" / "log.md"
     return {"generated_at": dt.datetime.now().isoformat(timespec="seconds"), "wiki_updated": latest,
-            "groups": groups, "conflicts": conflicts,
+            "groups": groups, "conflicts": conflicts, "documents": documents(groups, mf),
             "log": parse_log(log_p.read_text(encoding="utf-8")) if log_p.exists() else []}
 
 

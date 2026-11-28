@@ -1,0 +1,13 @@
+# /etc/systemd/system/proposal-agent.service
+# User·WorkingDirectory·ExecStart 경로를 서버에 맞게 바꾸세요.
+[Unit]
+Description=proposal-agent 정기 실행 (STEP 01~03 + Firestore 동기화)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=proposal
+WorkingDirectory=/opt/proposal-agent
+ExecStart=/opt/proposal-agent/scripts/run_daily.sh
+TimeoutStartSec=3h

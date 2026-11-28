@@ -1,0 +1,12 @@
+# /etc/systemd/system/proposal-agent.timer
+# 매일 한국 시간 08:00. 서버가 꺼져 있어 놓친 실행은 켜질 때 한 번 돌립니다(Persistent).
+[Unit]
+Description=proposal-agent 매일 08:00 (Asia/Seoul)
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 Asia/Seoul
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,20 @@
+#!/bin/sh
+# 커밋 전 안전장치: .env·data/ 커밋 금지, 인증키 문자열이 들어간 변경 차단.
+# 설치: git config core.hooksPath scripts/git-hooks  (scripts/sync.ps1이 자동으로 설정)
+
+bad=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.env($|\.)|^data/|firebase-adminsdk.*\.json$|(^|/)service-account.*\.json$|^secrets/' | grep -v '\.env\.example$')
+if [ -n "$bad" ]; then
+  echo "[차단] 비밀·자료 파일은 커밋하지 않습니다:"; echo "$bad"
+  echo "  git restore --staged <파일> 로 빼세요."; exit 1
+fi
+
+if [ -f .env ]; then
+  key=$(grep -E '^DATA_GO_KR_SERVICE_KEY=' .env | head -n1 | cut -d= -f2- | tr -d '"\r ')
+  if [ -n "$key" ] && [ ${#key} -gt 10 ]; then
+    head16=$(printf '%s' "$key" | cut -c1-16)
+    if git diff --cached -U0 | grep -F -q -e "$key" -e "$head16"; then
+      echo "[차단] 커밋하려는 변경에 나라장터 인증키가 들어 있습니다. 해당 줄을 지우고 다시 커밋하세요."; exit 1
+    fi
+  fi
+fi
+exit 0

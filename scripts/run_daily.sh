@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# 서버(Linux) 매일 08:00 실행: STEP 01 수집 → (자동 연결) STEP 02 변환·자격 검토 → STEP 03 RFP 추출 → Firestore 동기화
+#   수동:  ./scripts/run_daily.sh
+#   자동:  systemd 타이머(scripts/systemd/) 또는 cron — docs/server_firestore.md 참고
+# 수집이 실패해도 동기화는 돌려서 실패 기록(runs)이 Firestore에 남게 합니다.
+set -u
+export TZ=Asia/Seoul            # 수집 구간(전날 08:00 ~ 오늘 08:00)을 한국 시간으로 계산
+export PYTHONIOENCODING=utf-8
+
+cd "$(dirname "$0")/.."
+PY="${PY:-.venv/bin/python}"
+mkdir -p data/logs
+LOG=data/logs/run_daily.log
+
+exec 9>data/logs/run_daily.lock
+if ! flock -n 9; then
+  echo "$(date '+%F %T') 이미 실행 중 - 건너뜀" >>"$LOG"
+  exit 0
+fi
+
+{
+  echo "=== $(date '+%F %T') 정기 실행 시작"
+  "$PY" agent/step01_bid_collector.py collect --daily
+  rc_collect=$?
+  "$PY" agent/firestore_sync.py
+  rc_sync=$?
+  echo "=== $(date '+%F %T') 종료 (collect=$rc_collect, firestore=$rc_sync)"
+} >>"$LOG" 2>&1
+
+[ "$rc_collect" -eq 0 ] && [ "$rc_sync" -eq 0 ]

@@ -1,0 +1,45 @@
+{
+  "_설명": "STEP 01 공고 수집 설정. 수집·필터 키워드는 config/keywords.json에 있습니다.",
+
+  "api_key": {
+    "_설명": "공공데이터포털 인증키 관리 정보(비밀 값 아님). 키 자체는 .env에만 둡니다. 키를 새로 받으면 key-renewed 명령으로 발급일을 바꿉니다.",
+    "issued_at": "2026-11-27",
+    "valid_months": 24,
+    "remind_days_before": [60, 30, 7],
+    "fingerprint": "sha256:37aabbae2344"
+  },
+
+  "grades": {
+    "_설명": "등급별 기본 적합도. 사업 라인이 더 맞으면 +10(최대 +20), 주 교육 대상이 있으면 +10, 주의 패턴이면 -15.",
+    "A": 80, "B": 50, "C": 25
+  },
+
+  "priority": {
+    "_설명": "우선순위 = 적합도·마감·예산·재공고 점수(각 0~100)에 가중치를 곱해 합산(가중치 합 100). 보고서에 계산식을 함께 보여 줍니다.",
+    "weights": {"fit": 50, "deadline": 20, "budget": 20, "renotice": 10},
+    "deadline_days": [
+      {"min": 0, "max": 4, "score": 30, "_": "작성 시간이 부족"},
+      {"min": 5, "max": 14, "score": 100},
+      {"min": 15, "max": 21, "score": 70},
+      {"min": 22, "max": 9999, "score": 40}
+    ],
+    "budget_won": [
+      {"min": 0, "max": 19999999, "score": 30},
+      {"min": 20000000, "max": 49999999, "score": 60},
+      {"min": 50000000, "max": 300000000, "score": 100},
+      {"min": 300000001, "max": 999999999999, "score": 70, "_": "대형 사업: 실적 요건 확인 필요"}
+    ]
+  },
+
+  "collect": {
+    "_설명": "daily: 매일 daily_hour시에 '전날 daily_hour시 ~ 오늘 daily_hour시'를 수집. 컴퓨터가 꺼져 빠진 날은 catchup_days까지 이어서 수집. API 반영 지연에 대비해 조회만 query_overlap_hours 앞당겨 겹치게 합니다(중복은 자동으로 합쳐짐).",
+    "daily_hour": 8,
+    "catchup_days": 14,
+    "query_overlap_hours": 1,
+    "urgent_days": 7,
+    "auto_review_grades": "AB",
+    "auto_review_limit": 20,
+    "_auto_review": "정기 수집 뒤 새 공고 중 이 등급(기본 A·B)은 첨부를 받아 변환하고 자격 검토까지 자동으로 진행합니다(하루 최대 auto_review_limit건). 끄려면 \"\"로 둡니다.",
+    "num_of_rows": 999
+  }
+}

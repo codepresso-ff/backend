@@ -1,0 +1,20 @@
+# 비밀 값: 인증키
+.env
+.env.*
+!.env.example
+
+# 회사 내부 자료·수집 데이터·변환본·DB (공고 담당자 연락처 포함)
+data/
+
+# 실행 환경
+.venv/
+__pycache__/
+*.pyc
+
+# 로컬 도구 설정
+.claude/settings.local.json
+
+# Firebase 서비스 계정 키
+*firebase-adminsdk*.json
+service-account*.json
+secrets/

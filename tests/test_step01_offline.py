@@ -116,6 +116,31 @@ def test_latest_per_notice_and_regroup_name():
     assert c.normalize_name("[재공고] AI 교육 운영") == c.normalize_name("AI 교육  운영")
 
 
+def test_later_status_kept_and_expiry():
+    """자격 검토 이후 상태는 다시 수집해도 유지 · 결정 전에 마감 지나면 '기간 만료' · 마감 연장되면 다시 결정 대기."""
+    cls = {"exclude": "", "collected": True}
+    for st in c.LATER:
+        assert c.decide_status(cls, False, {"status": st, "manual_excluded": 0, "exclude_reason": None}, "")[0] == st
+    orig = c.DB_PATH
+    c.DB_PATH = Path(__file__).resolve().parent / "_tmp_expire.db"
+    try:
+        con = c.connect()
+        for no, st, close in [("R1", "대표 검토 대기", "2026-11-20 10:00:00"), ("R2", "대표 검토 대기", "2026-12-20 10:00:00"),
+                              ("R3", "참여 확정", "2026-11-20 10:00:00"), ("R4", "기간 만료", "2026-12-25 10:00:00")]:
+            con.execute("INSERT INTO notices(bid_no, bid_ord, name, status, bid_clse_dt) VALUES (?,?,?,?,?)", (no, "000", no, st, close))
+        con.commit(); con.close()
+        assert c.expire_pending(D(2026, 11, 29, 9, 0)) == ["R1"]
+        con = c.connect()
+        got = {r["bid_no"]: r["status"] for r in con.execute("SELECT bid_no, status FROM notices")}
+        hist = con.execute("SELECT COUNT(*) FROM notice_history").fetchone()[0]
+        con.close()
+        assert got == {"R1": "기간 만료", "R2": "대표 검토 대기", "R3": "참여 확정", "R4": "대표 검토 대기"}, got   # 참여 확정은 그대로
+        assert hist == 2
+    finally:
+        c.DB_PATH = orig
+        Path(__file__).resolve().parent.joinpath("_tmp_expire.db").unlink(missing_ok=True)
+
+
 def test_key_expiry_and_reminders(tmp_outbox=None):
     s = c.load_settings()
     issued = dt.date.fromisoformat(s["api_key"]["issued_at"])

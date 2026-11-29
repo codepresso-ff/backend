@@ -64,6 +64,9 @@ OP_LIST = "getBidPblancListInfoServc02"            # 용역조회 (1=등록일�
 MAX_DATES = 7  # 26.11.10부터 조회기간 최대 7일. 시각이 아니라 '날짜' 기준(시작일~종료일이 7개 날짜 이내)
 
 ACTIVE = ("수집됨", "자격 검토 대기")
+# 자격 검토 이후 단계: 다시 수집(정정공고)하거나 rescore해도 '수집됨'으로 되돌리지 않음
+LATER = ("대표 검토 대기", "참여 확정", "작업 요청 완료", "보류", "불참", "기간 만료")
+WATCH = ACTIVE + ("대표 검토 대기", "참여 확정", "작업 요청 완료", "보류")   # 정정 알림 대상
 GRADE_NAME = {"A": "핵심", "B": "검토", "C": "참고"}
 ERROR_HELP = {
     "03": "데이터 없음",
@@ -564,7 +567,7 @@ def decide_status(cls: dict, cancelled: bool, prev, chg_reason: str) -> tuple[st
         return "제외됨", "제외: " + cls["exclude"]
     if not cls["collected"]:  # 키워드 사전이 바뀌어 더는 맞지 않는 기존 공고 → 지우지 않고 제외 보관
         return "제외됨", "수집 키워드·분류 미해당(사전 변경 후 재평가)"
-    if prev is not None and prev["status"] in ACTIVE:
+    if prev is not None and (prev["status"] in ACTIVE or prev["status"] in LATER):
         return prev["status"], None
     return "수집됨", None
 
@@ -638,7 +641,7 @@ def collect(days: int | None = None, daily: bool = False, now: dt.datetime | Non
                                 (row["bid_no"], ts, TRACKED[f], o, n))
                 if changes:
                     stats["updated"] += 1
-                    if prev["status"] in ACTIVE and cls["grade"] in ("A", "B"):  # 정정 알림은 검토 대상(A·B)만
+                    if prev["status"] in WATCH and cls["grade"] in ("A", "B"):  # 정정 알림은 검토·진행 중인 A·B만
                         stats["corrections"].append({"bid_no": row["bid_no"], "name": row["name"],
                                                      "changes": [f"{TRACKED[f]}: {o} → {n}" for f, o, n in changes]})
                 con.execute(f"UPDATE notices SET {', '.join(c + '=?' for c in cols if c != 'bid_no')} WHERE bid_no=?",
@@ -777,6 +780,30 @@ def refresh_priority(now: dt.datetime | None = None) -> int:
     con.commit()
     con.close()
     return len(rows)
+
+
+EXPIRED = "기간 만료"
+
+
+def expire_pending(now: dt.datetime | None = None) -> list[str]:
+    """대표 결정 전(대표 검토 대기)에 마감이 지난 공고를 '기간 만료'로 바꾸고 변경 이력을 남깁니다."""
+    now = now or dt.datetime.now()
+    ts = now.strftime("%Y-%m-%d %H:%M:%S")
+    con = connect()
+    rows = con.execute("SELECT bid_no, status FROM notices WHERE status='대표 검토 대기' AND bid_clse_dt IS NOT NULL AND bid_clse_dt < ?",
+                       (ts,)).fetchall()
+    for r in rows:
+        con.execute("UPDATE notices SET status=? WHERE bid_no=?", (EXPIRED, r["bid_no"]))
+        con.execute("INSERT INTO notice_history(bid_no, changed_at, field, old, new) VALUES (?,?,?,?,?)",
+                    (r["bid_no"], now.isoformat(timespec="seconds"), "상태", r["status"], f"{EXPIRED} (결정 전 마감 지남)"))
+    # 정정공고로 마감이 늦춰진 공고는 다시 결정 대기로
+    for r in con.execute("SELECT bid_no FROM notices WHERE status=? AND bid_clse_dt >= ?", (EXPIRED, ts)).fetchall():
+        con.execute("UPDATE notices SET status='대표 검토 대기' WHERE bid_no=?", (r["bid_no"],))
+        con.execute("INSERT INTO notice_history(bid_no, changed_at, field, old, new) VALUES (?,?,?,?,?)",
+                    (r["bid_no"], now.isoformat(timespec="seconds"), "상태", EXPIRED, "대표 검토 대기 (마감 연장)"))
+    con.commit()
+    con.close()
+    return [r["bid_no"] for r in rows]
 
 
 def rescore(now: dt.datetime | None = None) -> dict:
@@ -921,6 +948,9 @@ def main(argv=None) -> int:
         st = collect(days=args.days, daily=args.daily)
         n = refresh_priority()   # 마감 점수는 남은 날짜로 매일 바뀌므로 마감 전 공고 추천도를 오늘 기준으로 갱신
         print(f"추천도 갱신: 마감 전 공고 {n}건")
+        exp = expire_pending()   # 결정 전에 마감이 지난 공고는 '기간 만료'
+        if exp:
+            print(f"기간 만료: 결정 전에 마감이 지난 공고 {len(exp)}건 ({', '.join(exp)})")
         if st.get("skipped"):
             print("오늘 구간(전날 08:00 ~ 오늘 08:00)은 이미 수집했습니다.")
             return 0

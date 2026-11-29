@@ -175,14 +175,17 @@ def export() -> Path:
     rows = con.execute("SELECT * FROM notices ORDER BY bid_ntce_dt DESC").fetchall()
     items, details = [], {}
     for r in rows:
-        nid = f"{r['bid_no']}-{r['bid_ord']}"
+        direct = r["ntce_kind"] == "직접 추가"   # 링크로 직접 추가한 공고: 폴더·id가 공고번호(D날짜-번호) 그대로
+        nid = r["bid_no"] if direct else f"{r['bid_no']}-{r['bid_ord']}"
         d = _detail(nid, OUTPUT / nid) if r["review_path"] else None
         if d:
             details[nid] = d
         ab = r["grade"] in ("A", "B")
         it = {"id": nid, "name": r["name"], "org": r["dminstt"] or r["ntce_instt"], "budget": r["budget"],
               "posted": (r["bid_ntce_dt"] or "")[:16], "deadline": (r["bid_clse_dt"] or "")[:16], "grade": r["grade"],
-              "priority": r["priority"], "lines": r["lines"] if ab else "", "clsfc": r["clsfc"], "status": r["status"]}
+              "priority": r["priority"], "fit": r["fit"], "lines": r["lines"] if ab else "", "clsfc": r["clsfc"], "status": r["status"]}
+        if direct:
+            it.update(direct=True, url=r["url"] or "")
         # 표 화면 용량을 줄이려고 긴 근거는 A·B만, 나라장터 주소는 화면에서 공고번호로 만듭니다.
         if ab:
             it.update(priority_detail=r["priority_detail"], evidence=(r["matched"] or "")[:120], caution=r["caution"])

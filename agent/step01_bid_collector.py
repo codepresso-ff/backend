@@ -65,7 +65,7 @@ MAX_DATES = 7  # 26.11.10부터 조회기간 최대 7일. 시각이 아니라 '�
 
 ACTIVE = ("수집됨", "자격 검토 대기")
 # 자격 검토 이후 단계: 다시 수집(정정공고)하거나 rescore해도 '수집됨'으로 되돌리지 않음
-LATER = ("대표 검토 대기", "참여 확정", "작업 요청 완료", "보류", "불참", "기간 만료")
+LATER = ("대표 검토 대기", "참여 확정", "작업 요청 완료", "보류", "불참", "기간 만료", "자동 분석 중", "분석 실패")
 WATCH = ACTIVE + ("대표 검토 대기", "참여 확정", "작업 요청 완료", "보류")   # 정정 알림 대상
 GRADE_NAME = {"A": "핵심", "B": "검토", "C": "참고"}
 ERROR_HELP = {
@@ -963,7 +963,9 @@ def main(argv=None) -> int:
         cc = load_settings()["collect"]
         grades = cc.get("auto_review_grades", "")
         if args.daily and grades:
-            targets = [r["bid_no"] for r in st["new_rows"] if r["grade"] in grades][: int(cc.get("auto_review_limit", 20))]
+            min_fit = int(cc.get("auto_review_min_fit", 80))   # 추천 기준(적합도 80점 이상)에 드는 공고만 첨부를 받아 검토
+            targets = [r["bid_no"] for r in sorted(st["new_rows"], key=lambda r: -(r.get("priority") or 0))
+                       if r["grade"] in grades and (r.get("fit") or 0) >= min_fit][: int(cc.get("auto_review_limit", 20))]
             if targets:
                 print(f"\nSTEP 02 자동 연결: 새 {'·'.join(grades)} 공고 {len(targets)}건 첨부 다운로드 → 변환 → 자격 검토")
                 import step02_qualification as q2  # 같은 agent/ 폴더

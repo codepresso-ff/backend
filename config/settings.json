@@ -39,7 +39,8 @@
     "urgent_days": 7,
     "auto_review_grades": "AB",
     "auto_review_limit": 20,
-    "_auto_review": "정기 수집 뒤 새 공고 중 이 등급(기본 A·B)은 첨부를 받아 변환하고 자격 검토까지 자동으로 진행합니다(하루 최대 auto_review_limit건). 끄려면 \"\"로 둡니다.",
+    "auto_review_min_fit": 80,
+    "_auto_review": "정기 수집 뒤 새 공고 중 이 등급(기본 A·B)이면서 적합도 auto_review_min_fit점 이상(추천 기준)인 공고만 첨부를 받아 변환하고 자격 검토·공고 요약까지 자동으로 진행합니다(우선순위순, 하루 최대 auto_review_limit건). 끄려면 auto_review_grades를 \"\"로 둡니다.",
     "num_of_rows": 999
   }
 }

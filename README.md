@@ -473,6 +473,7 @@ backend/
 ├─ tests/                          # 오프라인 테스트 (test_step01_offline.py)
 ├─ agent/                          # Agent 코드: step##_agent명.py
 │  ├─ step01_bid_collector.py      #   STEP 01   공고 수집·선별              ✅
+│  ├─ step01_direct_add.py         #   STEP 01   나라장터 밖 공고 링크로 직접 추가 ✅
 │  ├─ step02_doc_converter.py      #   STEP 02   문서 → Markdown 변환        ✅
 │  ├─ step02_qualification.py      #   STEP 02   참여자격 검토              ✅
 │  ├─ step03_rfp_analyzer.py       #   STEP 03   RFP 분석·요구사항 구조화    ✅
@@ -486,6 +487,7 @@ backend/
 ├─ docs/                           # Agent별 명세: step##_agent명.md (코드와 같은 이름)
 │  ├─ reference/                   #   조달청 OpenAPI 참고자료(docx)
 │  ├─ step01_bid_collector.md
+│  ├─ step01_direct_add.md
 │  ├─ step02_doc_converter.md
 │  ├─ step02_qualification.md
 │  ├─ step03_rfp_analyzer.md
@@ -515,6 +517,7 @@ py -m venv .venv
 Copy-Item .env.example .env                                            # .env를 열어 인증키(Decoding) 입력
 .\.venv\Scripts\python agent\step01_bid_collector.py ping              # 인증키·연결 확인
 .\.venv\Scripts\python agent\step01_bid_collector.py collect --days 7  # 나라장터 용역 공고 수집 (정기 실행은 collect --daily, 매일 08:00 자동)
+.\.venv\Scripts\python agent\step01_direct_add.py https://…공고링크     # 나라장터 밖 공고 직접 추가 → 자격 검토·공고 요약까지 (--file로 공고 파일 함께)
 .\.venv\Scripts\python agent\step01_bid_collector.py list --top 20     # A·B 등급 우선순위순 목록
 .\.venv\Scripts\python agent\step02_doc_converter.py                   # data\ 전체를 data\converted\로 변환
 .\.venv\Scripts\python agent\step02_qualification.py data\01_예시공고   # 자격 검토표 생성 (직접 올린 공고)
@@ -556,7 +559,7 @@ Python 3.9 이상이 필요합니다. Agent별 실행 옵션은 `docs/`의 각 �
 | STEP | Agent | 상태 |
 |---|---|---|
 | 00 | 기업 공통 DB | ↗ 별도 작업 (이 저장소 범위 밖) |
-| 01 | A01 공고 수집 | ✅ 매일 08:00 자동 수집(전날 08:00~오늘 08:00), 2단계 필터(키워드+공공조달분류 → 사업 라인 6개 A·B·C 등급), 정정·취소·재공고, 계산식 있는 우선순위, 마감 임박 미검토 알림, CSV, 인증키 보안·만료 알림 · ⬜ 첨부 다운로드 연결, 유사 실적 대조 |
+| 01 | A01 공고 수집 | ✅ 매일 08:00 자동 수집(전날 08:00~오늘 08:00), 2단계 필터(키워드+공공조달분류 → 사업 라인 6개 A·B·C 등급), 정정·취소·재공고, 계산식 있는 우선순위(매일 갱신), 추천 기준 적합도 80점 이상, 마감 임박 미검토 알림, CSV, 인증키 보안·만료 알림, 결정 전 마감 지난 공고 '기간 만료' · ✅ 링크로 공고 직접 추가(`step01_direct_add.py`) · ⬜ 유사 실적 대조 |
 | 02 | A02 문서 변환 | ✅ 로컬 파일 변환(HWP/HWPX/PDF/DOCX/XLSX/TXT/ZIP), `data/` 35건 변환 확인 · ✅ 나라장터 첨부 4개 출처 다운로드(실제 공고 3건, 첨부 10개 모두 변환) |
 | 02 | A03 자격 검토 | ✅ 1차(참가자격 10항목)·2차(제출서류·인력 등 5항목) 검토표, 발주처 질의 초안, 나라장터 API 근거(면허·지역·공동수급·마감), STEP 01 연결(매일 새 A·B 자동 검토 → '대표 검토 대기'). STEP 00 미연동 시 원자료 후보만 표시 · ⬜ 실적 금액 정량 비교 |
 | 03 | A04 RFP 분석 | ✅ ①~⑦ 대표 결정 전 자동 추출(평가기준표 검산, 제출서류, 요구사항·**발주처 담당자·연락처**·질의 마감, 목차, 매핑, 질의 초안, 제출 규격) + 공고 요약 · ⑧ 대표 승인 후 담당자별 요청·알림 · RFP 4건 검증 · ⬜ 정정공고 변경분 재분석, 질의 답변 반영, 공고서 표 안 제출서류 |

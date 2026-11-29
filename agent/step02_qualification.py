@@ -973,6 +973,18 @@ def decide(target: str, value: str, by: str, reason: str = "") -> dict:
                     (target, when, "상태", row["status"], f"{DECISIONS[value]} ({by})"))
         con.commit()
         con.close()
+    direct = None if is_bid else re.fullmatch(r"D\d{8}-\d{2}", Path(target).name)
+    if direct:  # 링크로 직접 추가한 공고(step01_direct_add)는 폴더로 결정하지만 공고 DB 상태도 함께 바꿈
+        import step01_bid_collector as s01
+        con = s01.connect()
+        prev = con.execute("SELECT status FROM notices WHERE bid_no=?", (direct.group(0),)).fetchone()
+        if prev:
+            con.execute("UPDATE notices SET status=?, decision=? WHERE bid_no=?",
+                        (DECISIONS[value], json.dumps(rec, ensure_ascii=False), direct.group(0)))
+            con.execute("INSERT INTO notice_history(bid_no, changed_at, field, old, new) VALUES (?,?,?,?,?)",
+                        (direct.group(0), when, "상태", prev["status"], f"{DECISIONS[value]} ({by})"))
+            con.commit()
+        con.close()
     if value == "참여":  # 대표 승인 → STEP 03 ⑧ 담당자별 요청 생성·알림
         import step03_rfp_analyzer as s03
         _, rfp_md = s03.issue_requests(target)

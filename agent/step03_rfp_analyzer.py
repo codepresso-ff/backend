@@ -1038,6 +1038,50 @@ ROLE_RES = [("PM", re.compile(r"(PM|프로젝트\s*책임자|사업\s*책임자|
             ("보조강사", re.compile(r"(보조\s*강사|튜터|멘토(?!링))[^.\n\d]{0,15}?(최소\s*)?(\d+)\s*(인|명)\s*(이상)?")),
             ("강사", re.compile(r"(?<!보조)(?<!보조 )(강사진|강사)[^.\n\d]{0,15}?(최소\s*)?(\d+)\s*(인|명)\s*(이상)?"))]
 EDU_RE = re.compile(r"교육|강의|교안|커리큘럼|교육과정|실습|수료|강사")
+# 한 줄 개요의 '무슨 일을 하는가': 요구사항 문장에서 과업 활동을 찾아 많이 나온 순(2건 이상)으로 최대 4개
+WORK_ACTS = [("교육과정 설계", re.compile(r"교육과정\s*(설계|개발|기획)|커리큘럼|교수\s*설계|교안\s*(개발|제작)")),
+             ("교육 운영", re.compile(r"교육\s*운영|과정\s*운영|운영\s*인력|집합\s*교육|강의\s*운영|출결")),
+             ("교육 콘텐츠 제작", re.compile(r"콘텐츠\s*(개발|제작)|이러닝\s*(개발|제작)|동영상\s*(제작|촬영)")),
+             ("학습 플랫폼 운영", re.compile(r"플랫폼|LMS|학습\s*관리\s*시스템|사이트\s*운영")),
+             ("역량 진단", re.compile(r"역량\s*진단|진단\s*(도구|결과|보고)|사전\s*[·ㆍ\-]?\s*사후\s*진단|수준\s*진단")),
+             ("컨설팅", re.compile(r"컨설팅|개선\s*방안|전략\s*수립")),
+             ("실습·멘토링 지원", re.compile(r"멘토링|실습\s*(지원|환경|운영)|코칭|프로젝트\s*실습")),
+             ("성과 관리·보고", re.compile(r"성과\s*(관리|측정|분석|평가)|만족도\s*(조사|평가)|결과\s*보고")),
+             ("사후 관리", re.compile(r"사후\s*(지원|관리)|현업\s*적용|후속\s*지원")),
+             ("홍보·모집", re.compile(r"홍보|모집|참여자\s*선발"))]
+
+
+def _work(reqs: list[dict]) -> tuple[list[str], list[str]]:
+    """요구사항에서 과업 활동(많이 나온 순)과 그 근거 요구사항 ID."""
+    hits = Counter()
+    first = {}
+    for r in reqs:
+        for name, rx in WORK_ACTS:
+            if rx.search(r["text"]):
+                hits[name] += 1
+                first.setdefault(name, r["id"])
+    acts = [n for n, c in hits.most_common() if c >= 2][:4] or [n for n, _ in hits.most_common(2)]
+    acts.sort(key=lambda n: WORK_ORDER.index(n))   # 고른 뒤에는 일의 순서대로 읽히게
+    return acts, [first[a] for a in acts]
+
+
+WORK_ORDER = ["홍보·모집", "역량 진단", "교육과정 설계", "교육 콘텐츠 제작", "학습 플랫폼 운영", "교육 운영",
+              "실습·멘토링 지원", "컨설팅", "성과 관리·보고", "사후 관리"]
+
+
+def _topic(name: str, org: str) -> str:
+    """공고명에서 과업 주제만: 기관명·연도·기수·괄호 꼬리표·'용역/사업/운영' 같은 끝말 제거."""
+    t = re.sub(r"^\s*[\(\[][^)\]]*[\)\]]\s*", "", name)
+    t = re.sub(r"\[[^\]]*\]|\((통합|재공고|긴급|변경)\)", "", t)
+    t = re.sub(r"(20)?\d{2}\s*년(도)?|제\s*\d+\s*기", "", t)
+    for w in filter(None, re.split(r"\s+", org or "")):
+        if len(w) >= 3:
+            t = t.replace(w, "")
+    t = re.sub(r"[「」『』]", "", t)
+    for _ in range(3):
+        t = re.sub(r"\s*\([^)]*\)\s*$", "", t.strip())                       # 끝 괄호 꼬리표 '(1년차)'
+        t = re.sub(r"\s*(통합\s*용역|용역|사업|위탁\s*운영|위탁|운영|과업|추진)\s*$", "", t.strip())
+    return re.sub(r"\s+", " ", t).strip(" ·-") or name
 
 def _pt(score) -> str:
     """배점 표시. 평가표에서 배점을 못 읽은 항목(None)은 '배점 미상'으로."""
@@ -1173,16 +1217,20 @@ def build_summary(out_dir: Path, rfp: dict | None, review: dict | None, notice: 
     if not dl and notice.get("bid_clse_dt"):
         dl = dt.datetime.fromisoformat(notice["bid_clse_dt"])
 
-    # 한 줄 개요
+    # 한 줄 개요: 어떤 과업을 하는 공고인지(누구를 대상으로, 무엇을, 규모·기간). 금액은 넣지 않습니다.
     target, target_basis = _target(reqs)
     scale = _scale(reqs)
     period = _period(val("사업기간"), dl.date() if dl else today)
-    subj = org or "발주처"
-    one = f"{subj}{_josa(subj, ('이', '가'))} "
-    one += f"{target}{_josa(target, ('을', '를'))} 대상으로 " if target else ""
-    one += f"「{name}」" + (f"({' · '.join(scale)})" if scale else "")
-    one += f"{_josa(name, ('을', '를'))} {period} 수행하는" if period else f"{_josa(name, ('을', '를'))} 수행하는"
-    one += f" {_won_kr(budget)} 규모 사업" if budget else " 사업"
+    acts, act_basis = _work(reqs)
+    topic = _topic(name, org)
+    size = " · ".join(scale + ([period.replace("(", ", ").rstrip(")")] if period else []))
+    if acts:
+        one = (f"{target} 대상 " if target else "") + f"「{topic}」의 " + ", ".join(acts)
+        one += f"{_josa(acts[-1], ('을', '를'))} 맡는 과업" + (f" ({size})" if size else "")
+    else:
+        one = f"「{name}」 수행" + (f" ({size})" if size else "") + " — 과업 내용은 요구사항에서 찾지 못해 원문 확인 필요"
+    if org:
+        one += f" · 발주 {org}"
 
     # 종합 판정
     by = lambda st: [c for c in checks if c["status"] == st]
@@ -1267,7 +1315,7 @@ def build_summary(out_dir: Path, rfp: dict | None, review: dict | None, notice: 
     return {
         "title": "공고 요약", "generated_at": dt.datetime.now().isoformat(timespec="seconds"), "basis_date": today.isoformat(),
         "notice": out_dir.name, "name": name, "org": org, "budget": budget, "url": notice.get("url", ""),
-        "one_line": one, "one_line_basis": [b for b in (target_basis,) if b],
+        "one_line": one, "one_line_basis": [b for b in (target_basis, *act_basis) if b], "work_acts": acts,
         "verdict": verdict,
         "advantages": adv[:4], "risks": risk[:4], "confirm": conf[:4],
         "more": {"advantages": adv[4:], "risks": risk[4:], "confirm": conf[4:]},
@@ -1365,7 +1413,7 @@ def write_notice_summary(out_dir: Path, rfp: dict | None, review: dict | None, n
         L += ["", "## 4. 평가 방식", ""]
         L.append(f"- 총점 {ev['total']:g}점" + (" (배점 검산 일치)" if ev["total"] and not ev["notes"] else f" ⚠ {'; '.join(ev['notes'])}") if ev["total"] else "- 평가기준표를 찾지 못함")
         L += [f"- {e['name']} {_pt(e['score'])} ({e['kind']})" + (" — 영역 배점 공유" if e.get("shared") else "") for e in items[:4]]
-        quant = [e for e in ev["items"] if e["kind"] == "정량"]
+        quant = [e for e in ev["items"] if e["kind"] == "정량" and e.get("score") is not None]   # 배점 못 읽은 항목은 빼고
         if quant:
             L.append("- 정량평가(증빙으로 채점):")
             L += [f"  - {e['name'][:40]} {_pt(e['score'])} — " + " / ".join(d[:50] for d in e["details"][:2]) for e in quant]

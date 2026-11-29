@@ -764,6 +764,21 @@ def append_review_section(report: Path, results: list[dict]) -> None:
         f.write("\n".join(L) + "\n")
 
 
+def refresh_priority(now: dt.datetime | None = None) -> int:
+    """마감 전 공고의 추천도만 오늘 기준으로 다시 계산합니다(마감 점수는 남은 날짜에 따라 매일 바뀜). 등급·상태는 그대로."""
+    s = load_settings()
+    now = now or dt.datetime.now()
+    con = connect()
+    rows = con.execute("SELECT * FROM notices WHERE status NOT IN ('제외됨','취소') AND (bid_clse_dt IS NULL OR bid_clse_dt >= ?)",
+                       (now.strftime("%Y-%m-%d %H:%M:%S"),)).fetchall()
+    for r in rows:
+        pr, detail = priority_score(dict(r), r["fit"] or 0, s["priority"], now)
+        con.execute("UPDATE notices SET priority=?, priority_detail=? WHERE bid_no=?", (pr, detail, r["bid_no"]))
+    con.commit()
+    con.close()
+    return len(rows)
+
+
 def rescore(now: dt.datetime | None = None) -> dict:
     """keywords.json·settings.json을 고친 뒤, 이미 모은 공고를 API 호출 없이 다시 분류합니다."""
     s, kw = load_settings(), load_keywords()
@@ -904,6 +919,8 @@ def main(argv=None) -> int:
             sys.stdout = _Tee(LOG_DIR / "step01_collect.log")
             print(f"\n=== {dt.datetime.now():%Y-%m-%d %H:%M:%S} 정기 수집 ===")
         st = collect(days=args.days, daily=args.daily)
+        n = refresh_priority()   # 마감 점수는 남은 날짜로 매일 바뀌므로 마감 전 공고 추천도를 오늘 기준으로 갱신
+        print(f"추천도 갱신: 마감 전 공고 {n}건")
         if st.get("skipped"):
             print("오늘 구간(전날 08:00 ~ 오늘 08:00)은 이미 수집했습니다.")
             return 0

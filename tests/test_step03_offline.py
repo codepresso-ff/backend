@@ -162,7 +162,8 @@ def test_notice_summary_top_block():
     r, md = a.analyze(ROOT / "data" / "01_예시공고")
     rv, _, _ = q2.review(ROOT / "data" / "01_예시공고", None)
     S = a.build_summary(md.parent, r, rv, notice={}, today=dt.date(2026, 10, 20))
-    assert S["title"] == "공고 요약" and "「시민체감형" in S["one_line"] and "4,720만 원 규모" in S["one_line"]
+    assert S["title"] == "공고 요약" and "과업" in S["one_line"] and "원" not in S["one_line"].split("발주")[0]   # 금액은 넣지 않음
+    assert a._work([{"id": "R1", "text": "교육과정 설계 및 교안 개발"}, {"id": "R2", "text": "커리큘럼 구성"}, {"id": "R3", "text": "멘토링 운영"}])[0][0] == "교육과정 설계"
     assert S["verdict"]["label"] == rv["recommendation"]
     assert S["footer"]["deadline"]["text"].startswith("D-13 · 작업일") and S["footer"]["evaluation"]["text"].startswith("기술 80 : 가격 20")
     assert all(x["basis"] for k in ("advantages", "risks", "confirm") for x in S[k])     # 모든 줄에 근거

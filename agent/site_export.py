@@ -59,7 +59,7 @@ def _tasks(rfp: dict) -> list[dict]:
     issued = [c["항목"] for c in chk if c["유형"] == "발급"]
     forms = [c["항목"] for c in chk if c["유형"] == "서식"]
     ev = rfp["evaluation"]["items"]
-    quant = [e for e in ev if e["kind"] == "정량"]
+    quant = [e for e in ev if e["kind"] == "정량" and e.get("score") is not None]
     big = sorted([e for e in ev if e.get("score") and e["kind"] != "정량" and "가격" not in " ".join(e["path"])],
                  key=lambda e: -(e["score"] or 0))[:3]
     contacts = rfp.get("contacts", [])

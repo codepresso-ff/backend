@@ -216,6 +216,11 @@ def iter_site_docs() -> Iterator[tuple[str, dict]]:
     yield "site/summary", {"generated_at": data["generated_at"], "personas": data["personas"], "list": notices["list"]}
     for nid, d in data["details"].items():
         yield f"site_details/{doc_id(nid)}", d
+    import wiki_export  # 자료 DB의 위키 계층 보기(트리 + 페이지 본문)
+    try:
+        yield from wiki_export.iter_docs()
+    except (Exception, SystemExit) as e:  # 위키가 없어도 공고 동기화는 계속
+        print(f"  ⚠ 위키 계층 생성 실패: {e}")
     import company_export  # 회사 정보 탭(위키 핵심 값)
     try:
         yield "site/company", company_export.build()

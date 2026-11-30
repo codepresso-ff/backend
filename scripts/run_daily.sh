@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 서버(Linux) 매일 08:00 실행: STEP 01 수집 → (자동 연결) STEP 02 변환·자격 검토 → STEP 03 RFP 추출 → Firestore 동기화
+# 서버(Linux) 매일 08:00 실행: 사이트 입력 반영 → STEP 01 수집 → (자동 연결) STEP 02 변환·자격 검토 → STEP 03 RFP 추출 → Firestore 동기화
 #   수동:  ./scripts/run_daily.sh
 #   자동:  systemd 타이머(scripts/systemd/) 또는 cron — docs/server_firestore.md 참고
 # 수집이 실패해도 동기화는 돌려서 실패 기록(runs)이 Firestore에 남게 합니다.
@@ -22,6 +22,8 @@ fi
   echo "=== $(date '+%F %T') 정기 실행 시작"
   # STEP 00 기준 데이터(정합성 확인 앱 facts) 최신화. 실패하면 이전 data/step00_facts.json을 그대로 씀
   "$PY" agent/step00_facts_export.py || echo "⚠ 기준 데이터 내보내기 실패 - 이전 파일 사용"
+  # 사이트에서 들어온 참여 결정·공고 직접 추가를 먼저 반영(참여면 STEP 03 ⑧ 담당자 요청 생성)
+  "$PY" agent/web_inputs.py || echo "⚠ 사이트 입력 반영 실패 - 다음 실행에서 다시 시도"
   "$PY" agent/step01_bid_collector.py collect --daily
   rc_collect=$?
   "$PY" agent/firestore_sync.py

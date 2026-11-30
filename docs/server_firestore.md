@@ -80,7 +80,14 @@ chmod 600 .env
 
 ## 운영
 
-- 로그: `data/logs/run_daily.log`(전체), `data/logs/step01_collect.log`(수집).
+5. **사이트 입력 10분마다 반영 (선택, 권장)**: 사이트에서 내린 참여 결정과 공고 직접 추가 요청을 파이프라인에 반영하고(`agent/web_inputs.py`: 참여면 STEP 03 ⑧ 담당자 요청 생성, 직접 추가는 공개 인터넷 주소만 받음) 바뀐 것이 있을 때만 동기화합니다. 정기 실행(`run_daily.sh`)도 시작할 때 한 번 반영합니다.
+   ```bash
+   sudo cp scripts/systemd/proposal-inputs.service scripts/systemd/proposal-inputs.timer /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now proposal-inputs.timer
+   ```
+   미리 보기: `.venv/bin/python agent/web_inputs.py --dry-run`
+
+- 로그: `data/logs/run_daily.log`(전체), `data/logs/run_inputs.log`(사이트 입력), `data/logs/step01_collect.log`(수집).
 - 대표 결정(`step02_qualification.py decide …`)처럼 수동 명령을 실행한 뒤 바로 반영하려면 `agent/firestore_sync.py`를 한 번 더 실행합니다.
 - Firestore를 비웠거나 다른 프로젝트로 바꿨으면 `--full`로 전부 다시 올립니다.
 - 동기화가 중간에 실패하면 올리지 못한 문서는 해시가 남지 않아 다음 실행에서 다시 올립니다.

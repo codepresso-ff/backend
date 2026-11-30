@@ -1,0 +1,13 @@
+# /etc/systemd/system/proposal-inputs.service
+# 사이트 입력(참여 결정·공고 직접 추가) 반영. User·경로는 proposal-agent.service와 같게 바꾸세요.
+[Unit]
+Description=proposal-agent 사이트 입력 반영 (10분마다)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=proposal
+WorkingDirectory=/opt/proposal-agent
+ExecStart=/opt/proposal-agent/scripts/run_inputs.sh
+TimeoutStartSec=1h

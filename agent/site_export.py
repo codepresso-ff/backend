@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import step01_bid_collector as s01  # noqa: E402
 import wiki_coverage  # noqa: E402
+import step03_rfp_analyzer as s03  # noqa: E402
 from step03_rfp_analyzer import _pt as s03_pt  # noqa: E402  배점 None 안전 표시
 
 PROJECT = s01.PROJECT
@@ -136,8 +137,13 @@ def _detail(nid: str, folder: Path) -> dict | None:
                          "guide": (t["guide"] or t.get("ctx") or [""])[0][:90], "reqs": n})
     sched = rfp.get("schedule", [])
     src = rfp.get("sources", {})
-    sp = folder / "공고요약.json"
-    summary = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else None
+    # 공고 요약은 매번 오늘 기준으로 다시 계산(D-day·작업일이 날마다 바뀜). 파일(공고요약.md)은 건드리지 않음
+    try:
+        summary = s03.build_summary(folder, rfp, rv)
+    except Exception as e:  # noqa: BLE001  요약 계산이 실패해도 나머지 상세는 내보냄
+        sp = folder / "공고요약.json"
+        summary = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else None
+        print(f"  ⚠ 공고 요약 계산 실패({nid}): {e}")
     return {
         "id": nid,
         "summary": summary,
@@ -163,7 +169,27 @@ def _detail(nid: str, folder: Path) -> dict | None:
                   "files": [{"name": f["name"], "url": f["url"], "doc_div": f["doc_div"]} for f in src.get("files", []) if f.get("url")]},
         "questions": _questions(rfp),
         "tasks": _tasks(rfp),
+        "requirements": _requirements(rfp),
+        "docs": [{"name": c["항목"], "type": c["유형"], "prep": str(c.get("준비") or "")[:140], "owner": c.get("담당", "")}
+                 for c in rfp["submission_checklist"] if c["구분"] == "제출서류"][:40],
     }
+
+
+def _requirements(rfp: dict, limit: int = 40) -> list[dict]:
+    """세부 과업 탭: 요구사항(목차·평가항목 연결 포함). 질의 대상이면 vague=True."""
+    toc = {t["id"]: t for t in rfp["toc"]}
+    ev_by_toc: dict[str, list[str]] = {}
+    for e in rfp["evaluation"]["items"]:
+        if e.get("toc"):
+            ev_by_toc.setdefault(e["toc"], []).append(f"{e['name'][:40]} ({s03_pt(e['score'])})")
+    asked = {m.group(1) for q in rfp["questions"] for m in [re.search(r"\((R\d{3})\)", q["why"])] if m}
+    out = []
+    for r in rfp["requirements"][:limit]:
+        t = toc.get(r["toc"]) if r["toc"] else None
+        out.append({"id": r["id"], "context": (r.get("context") or "")[:60], "text": r["text"][:220], "categories": r["categories"],
+                    "numbers": r["numbers"][:4], "toc": (t["title"] if t else ""), "eval": ev_by_toc.get(r["toc"], [])[:2],
+                    "vague": r["id"] in asked})
+    return out
 
 
 NOTICES = s01.DATA_DIR / "site" / "notices.json"

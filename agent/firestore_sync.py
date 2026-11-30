@@ -212,7 +212,8 @@ def iter_site_docs() -> Iterator[tuple[str, dict]]:
         print(f"  ⚠ 사이트 데이터 생성 실패: {e}")
         return
     data = json.loads(p.read_text(encoding="utf-8"))
-    yield "site/summary", {"generated_at": data["generated_at"], "personas": data["personas"], "list": data["list"]}
+    notices = json.loads(site_export.NOTICES.read_text(encoding="utf-8"))   # 공고 표(불러온 공고 전부)
+    yield "site/summary", {"generated_at": data["generated_at"], "personas": data["personas"], "list": notices["list"]}
     for nid, d in data["details"].items():
         yield f"site_details/{doc_id(nid)}", d
     import company_export  # 회사 정보 탭(위키 핵심 값)

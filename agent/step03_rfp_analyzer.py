@@ -1184,13 +1184,13 @@ def _scale(reqs: list[dict]) -> list[str]:
 
 
 def _notice_row(out_dir: Path) -> dict:
-    m = re.search(r"(R\d{2}[A-Z]{2}\d{6,})", out_dir.name)
+    m = re.search(r"(R\d{2}[A-Z]{2}\d{6,})", out_dir.name) or re.fullmatch(r"D\d{8}-\d{2}", out_dir.name)   # 나라장터 · 직접 추가
     if not m:
         return {}
     try:
         import step01_bid_collector as s01
         con = s01.connect()
-        row = con.execute("SELECT * FROM notices WHERE bid_no=?", (m.group(1),)).fetchone()
+        row = con.execute("SELECT * FROM notices WHERE bid_no=?", (m.group(1) if m.groups() else m.group(0),)).fetchone()
         con.close()
         return {k: row[k] for k in row.keys() if k != "raw"} if row else {}
     except Exception:

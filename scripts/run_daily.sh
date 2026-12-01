@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 서버(Linux) 매일 08:00 실행: 사이트 입력 반영 → STEP 01 수집 → (자동 연결) STEP 02 변환·자격 검토 → STEP 03 RFP 추출 → Firestore 동기화
+# 서버(Linux) 매일 08:00 실행: 사이트 입력 반영 → STEP 01 수집(+ 낙찰 이력 · 제출 재점검 · 결과 조회) → (자동 연결) STEP 02 변환·자격 검토 → STEP 03 RFP 추출 → Firestore 동기화
 #   수동:  ./scripts/run_daily.sh
 #   자동:  systemd 타이머(scripts/systemd/) 또는 cron — docs/server_firestore.md 참고
 # 수집이 실패해도 동기화는 돌려서 실패 기록(runs)이 Firestore에 남게 합니다.
@@ -26,6 +26,10 @@ fi
   "$PY" agent/web_inputs.py || echo "⚠ 사이트 입력 반영 실패 - 다음 실행에서 다시 시도"
   "$PY" agent/step01_bid_collector.py collect --daily
   rc_collect=$?
+  # 수집 공고의 낙찰 결과(비슷한 사업 낙찰 이력) · 제출 마감 D-3·D-1 재점검(A10) · 제출 완료 공고 결과 조회(A11)
+  "$PY" agent/step01_award_history.py sync || echo "⚠ 낙찰 이력 조회 실패"
+  "$PY" agent/step06_submission_check.py remind || echo "⚠ 제출 검수 재점검 실패"
+  "$PY" agent/step07_retrospective.py poll || echo "⚠ 결과 조회 실패"
   "$PY" agent/firestore_sync.py
   rc_sync=$?
   echo "=== $(date '+%F %T') 종료 (collect=$rc_collect, firestore=$rc_sync)"

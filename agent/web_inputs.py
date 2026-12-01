@@ -7,6 +7,10 @@
   2. proposal_direct — 공고 직접 추가 요청(링크)
      → step01_direct_add.add(): 공고문·첨부를 받아 자격 검토 → 공고 요약 → 공고 DB '대표 검토 대기'
      요청 문서의 status를 '분석 완료'·'분석 실패'로 바꾸고 공고 id를 남깁니다.
+  3. proposal_work_inputs — 제안 진행 화면에서 누른 것(STEP 04~07)
+     → A05~A07 초안·작업 완료(confirm)·다시 작업, 전화 질의 답변, 차별화 선택, A08 통합(→ A09 검증 → A10 자동 검수),
+       A10 검수 승인·투찰 입력·제출 완료, A11 결과·회고 입력·회고 확인.
+     요청 문서의 status를 '반영됨'·'실패'(사유)로 바꿉니다. 참여 결정이 반영되면 A05·A06·A07 초안을 바로 만듭니다.
 
 이미 반영한 입력은 SQLite web_inputs 표(문서 경로 → 반영한 값)로 기억해 두 번 반영하지 않습니다.
 사이트는 익명 로그인이라 누구나 요청을 넣을 수 있으므로, 직접 추가 링크는 공개 인터넷 주소만 받습니다
@@ -131,6 +135,8 @@ def apply_decisions(db, con: sqlite3.Connection, dry_run: bool) -> list[str]:
         try:
             r = q2.decide(_target(notice), value, _who(d), str(d.get("reason") or ""))
             _mark(con, path, stamp, json.dumps({"rfp": bool(r.get("rfp"))}, ensure_ascii=False))
+            if value == "참여":   # 참여 확정 → 담당자별 초안(A05 커리큘럼 · A06 증빙·서류 · A07 본문·질의)을 동시에
+                out[-1] += " · 초안: " + ", ".join(draft_parts(notice))
         except SystemExit as e:   # 검토표가 없는 공고 등: 다시 시도하지 않게 기록하고 사유를 남김
             out[-1] += f" — 반영 못 함: {e}"
             _mark(con, path, stamp, f"실패: {e}"[:300])
@@ -171,6 +177,160 @@ def apply_direct(db, con: sqlite3.Connection, dry_run: bool) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# 제안 진행(STEP 04~07)
+# ---------------------------------------------------------------------------
+
+WORK_ACTIONS = ("draft", "reopen", "complete", "choose", "answer", "integrate", "recheck", "approve", "mark", "result", "retro", "retro_confirm")
+DECIDERS = ("ceo", "biz", "all")          # IA 권한: 통합 실행 · 검수 승인은 대표 · 사업운영팀 매니저
+PART_ROLE = {"04-1": ("edu", "all"), "04-2": ("admin", "all"), "04-3": ("biz", "all")}   # 담당자 작업 완료 표시는 그 담당자만
+RESULT_MAP = {"수주": "낙찰", "협상 결렬": "탈락", "수주 실패": "탈락", "유찰": "유찰", "낙찰": "낙찰", "탈락": "탈락"}   # 공고 취소는 기록만
+
+
+def _work_target(notice: str) -> str:
+    import step04_common as c
+    return c.Notice(_target(notice)).id
+
+
+def draft_parts(notice: str, parts=("04-1", "04-2", "04-3")) -> list[str]:
+    """A05 · A06 · A07 초안. 실패한 Agent가 있어도 나머지는 만듭니다."""
+    import step04_curriculum as a05
+    import step04_evidence_docs as a06
+    import step04_proposal_writer as a07
+    fn = {"04-1": a05.draft, "04-2": a06.draft, "04-3": a07.draft}
+    out = []
+    for p in parts:
+        try:
+            fn[p](_target(notice))
+            out.append(f"{p} 초안")
+        except (SystemExit, Exception) as e:  # noqa: BLE001
+            out.append(f"{p} 실패({str(e)[:60]})")
+    return out
+
+
+def _md_file(name: str, text: str) -> Path:
+    import tempfile
+    d = Path(tempfile.mkdtemp(prefix="work_input_"))
+    p = d / name
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def work_action(notice: str, action: str, by: str, role: str, payload: dict) -> str:
+    """요청 하나를 Agent 명령으로. 반영 결과 한 줄을 돌려주고, 못 하면 SystemExit."""
+    import step04_common as c
+    nid = _work_target(notice)
+    part = str(payload.get("part") or "")
+    if action == "draft":
+        return ", ".join(draft_parts(notice, [part] if part in PART_ROLE else ("04-1", "04-2", "04-3")))
+    if action in ("reopen", "complete"):
+        if part not in PART_ROLE:
+            raise SystemExit(f"part 는 {', '.join(PART_ROLE)} 중 하나")
+        if role not in PART_ROLE[part]:
+            raise SystemExit(f"{part} 작업은 그 담당자만 바꿀 수 있습니다")
+        if action == "reopen":
+            c.Notice(nid).set_status(part, "작성 중", by=by, reopened=True)
+            return f"{part} 다시 작업"
+        if part == "04-1":
+            import step04_curriculum as a05
+            files = []
+            rows = payload.get("rows") or []
+            if rows:   # 화면에서 고친 차시표를 확정 파일로 남김
+                L = ["# 커리큘럼(사이트에서 편집)", "", "| 회차 | 주제 | 내용 | 시간 |", "|---|---|---|---|"]
+                L += [f"| {r.get('n', '')} | {str(r.get('topic', ''))[:80]} | {str(r.get('content', ''))[:200]} | {r.get('hours', '')} |" for r in rows[:60]]
+                files.append(_md_file("커리큘럼_사이트편집.md", "\n".join(L) + "\n"))
+            names = [str(x)[:20] for x in (payload.get("instructors") or [])][:10]
+            a05.confirm(nid, by, names or None, files)
+        elif part == "04-2":
+            import step04_evidence_docs as a06
+            a06.confirm(nid, by)
+        else:
+            import step04_proposal_writer as a07
+            secs = payload.get("sections") or []
+            files = []
+            if secs:   # 목차별 본문 → 본문 파일(통합 Agent가 발주처 목차 순서로 합침)
+                body = "\n\n".join(f"{'#' * (2 if int(s.get('level') or 1) <= 1 else 3)} {str(s.get('title', ''))[:80]}\n\n{str(s.get('body', ''))[:6000]}"
+                                     for s in secs[:60] if str(s.get("body", "")).strip())
+                if body:
+                    files.append(_md_file("제안서본문_사이트.md", body + "\n"))
+            a07.confirm(nid, by, files)
+        return f"{part} 작업 완료"
+    if action == "choose":
+        import step04_proposal_writer as a07
+        a07.choose(nid, str(payload.get("did") or ""), by)
+        return f"차별화 {payload.get('did')} 선택"
+    if action == "answer":
+        import step04_proposal_writer as a07
+        r = a07.answer(nid, str(payload.get("qid") or ""), str(payload.get("text") or "")[:2000], by,
+                       who=str(payload.get("who") or "")[:40], call_at=str(payload.get("call_at") or "")[:20])
+        return f"{payload.get('qid')} 답변 기록 → {', '.join(r.get('routed') or []) or '추가 업무 없음'}"
+    if action in ("integrate", "approve") and role not in DECIDERS:
+        raise SystemExit("통합 실행 · 검수 승인은 대표 · 사업운영팀 매니저만")
+    if action == "integrate":
+        import step04_integrator as a08
+        R = a08.run(nid, by)
+        return f"통합 v{R.get('version')} (못 채운 DB 태그 {len(R.get('db_missing') or [])}개) → 숫자 검증 · 제출 검수"
+    if action == "recheck":
+        import step06_submission_check as a10
+        R = a10.check(nid)
+        return f"제출 검수 v{R.get('check_version', '')}"
+    if action == "approve":
+        import step06_submission_check as a10
+        st = a10.approve(nid, by, str(payload.get("accept_risk") or "")[:300])
+        return st.get("status", "검수 완료")
+    if action == "mark":
+        import step06_submission_check as a10
+        what = payload.get("what")
+        if what == "submitted" and role not in DECIDERS:
+            raise SystemExit("제출 완료는 사업운영팀 매니저 · 대표만")
+        st = a10.mark(nid, str(what or ""), by)
+        return st.get("status", "") or f"{what} 체크"
+    if action == "result":
+        import step07_retrospective as a11
+        res = RESULT_MAP.get(str(payload.get("result") or ""))
+        if not res:
+            return f"{payload.get('result')} — 기록만(회고 Agent 결과 아님)"
+        amt = payload.get("amount")
+        a11.set_result(nid, res, by, winner=str(payload.get("winner") or "")[:60], amount=int(amt) if str(amt or "").isdigit() else None)
+        return f"결과 {res}"
+    if action == "retro":
+        import step07_retrospective as a11
+        form = str(payload.get("form") or "")[:20000]
+        R = a11.submit_input(nid, _md_file("회고입력.md", form), by)
+        return f"회고 입력 v{R.get('input_version')}"
+    if action == "retro_confirm":
+        import step07_retrospective as a11
+        a11.confirm(nid, by)
+        return "회고 완료"
+    raise SystemExit(f"알 수 없는 요청: {action}")
+
+
+def apply_work(db, con: sqlite3.Connection, dry_run: bool) -> list[str]:
+    pre, out = fs.prefix(), []
+    done = {r[0] for r in con.execute("SELECT path FROM web_inputs WHERE path LIKE 'work_inputs/%'")}
+    todo = [(i, d) for i, d in _read(db, pre + "work_inputs") if f"work_inputs/{i}" not in done and d.get("status") == "요청"]
+    todo.sort(key=lambda x: str(x[1].get("at", "")))   # 누른 순서대로(초안 → 완료 → 통합 …)
+    for doc, d in todo:
+        path, action, notice = f"work_inputs/{doc}", str(d.get("action") or ""), str(d.get("notice") or "")
+        by = d.get("by") if isinstance(d.get("by"), dict) else {}
+        name, role = str(by.get("name") or "사이트")[:40], str(by.get("role") or "")
+        out.append(f"제안 진행: {notice} {action} ({name})")
+        if dry_run:
+            continue
+        try:
+            if action not in WORK_ACTIONS or not notice:
+                raise SystemExit("요청 형식이 맞지 않습니다")
+            msg, res = work_action(notice, action, name, role, d.get("payload") or {}), "반영됨"
+        except SystemExit as e:
+            msg, res = str(e)[:300], "실패"
+        except Exception as e:  # noqa: BLE001  (한 요청 실패가 다른 요청을 막지 않게)
+            msg, res = f"{type(e).__name__}: {e}"[:300], "실패"
+        out[-1] += f" → {res}: {msg}"
+        _set(db, pre + "work_inputs", doc, {"status": res, "result": msg})
+        _mark(con, path, res, msg)
+    return out
+
+
 def _set(db, coll: str, doc: str, data: dict) -> None:
     db.collection(coll).document(doc).set({**data, "doneAt": dt.datetime.now().isoformat(timespec="seconds")}, merge=True)
 
@@ -186,7 +346,7 @@ def run(dry_run: bool = False) -> list[str]:
     con = s01.connect()
     con.executescript(STATE_SCHEMA)
     try:
-        return apply_decisions(db, con, dry_run) + apply_direct(db, con, dry_run)
+        return apply_decisions(db, con, dry_run) + apply_direct(db, con, dry_run) + apply_work(db, con, dry_run)
     finally:
         con.close()
 
@@ -194,7 +354,7 @@ def run(dry_run: bool = False) -> list[str]:
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    ap = argparse.ArgumentParser(description="사이트 입력(참여 결정·공고 직접 추가)을 파이프라인에 반영")
+    ap = argparse.ArgumentParser(description="사이트 입력(참여 결정·공고 직접 추가·제안 진행)을 파이프라인에 반영")
     ap.add_argument("--dry-run", action="store_true", help="반영할 것만 보여 줌")
     a = ap.parse_args(argv)
     lines = run(a.dry_run)

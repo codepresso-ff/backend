@@ -1309,6 +1309,17 @@ def build_summary(out_dir: Path, rfp: dict | None, review: dict | None, notice: 
     if rfp and not any(c["구분"] == "제출서류" for c in rfp.get("submission_checklist", [])):
         conf.append({"text": "제출서류 목록을 찾지 못함 — 공고 원문 확인", "basis": "② 제출서류"})
 
+    market = None   # 비슷한 사업 낙찰 이력(수집한 공고의 나라장터 낙찰 결과, step01_award_history)
+    try:
+        import step01_award_history as aw
+        market = aw.find_similar(name, org, notice.get("bid_no", ""), lines=notice.get("lines") or "")
+        m_adv, m_risk, m_line = aw.market_lines(market)
+        adv[0:0] = m_adv           # 우리 낙찰 이력은 앞쪽에
+        risk += m_risk
+        market = {"line": m_line, **(market or {})}
+    except Exception:
+        market = None
+
     teams = ["사업운영팀"] + (["교육기획팀"] if edu else []) + ["경영지원팀"]
     order = ["PM", "운영", "강사", "보조강사"]
     staff = " · ".join(f"{k} {roles[k]['n']}{'+' if roles[k]['plus'] else ''}" for k in order if k in roles)
@@ -1316,7 +1327,7 @@ def build_summary(out_dir: Path, rfp: dict | None, review: dict | None, notice: 
         "title": "공고 요약", "generated_at": dt.datetime.now().isoformat(timespec="seconds"), "basis_date": today.isoformat(),
         "notice": out_dir.name, "name": name, "org": org, "budget": budget, "url": notice.get("url", ""),
         "one_line": one, "one_line_basis": [b for b in (target_basis, *act_basis) if b], "work_acts": acts,
-        "verdict": verdict,
+        "verdict": verdict, "market": market,
         "advantages": adv[:4], "risks": risk[:4], "confirm": conf[:4],
         "more": {"advantages": adv[4:], "risks": risk[4:], "confirm": conf[4:]},
         "footer": {
@@ -1347,7 +1358,21 @@ def _summary_top(S: dict) -> list[str]:
         L.append("| " + " | ".join(cell(c) for c in cols) + " |")
     L += ["", "| 제출까지 | 예상 투입 (제안 단계) | 수주 시 투입 | 평가 방식 |", "|---|---|---|---|",
           f"| {f['deadline']['text']} | {f['prep']['text']} ({'·'.join(f['prep']['teams'])}) | {f['award']['text']} | {f['evaluation']['text']} |", "",
-          f"> 작업일은 주말만 빼고 셉니다(공휴일 미반영). 기준일 {S['basis_date']}.", "", "---", "", "# 근거", ""]
+          f"> 작업일은 주말만 빼고 셉니다(공휴일 미반영). 기준일 {S['basis_date']}.", ""]
+    m = S.get("market")
+    if m:
+        L += [f"**비슷한 사업 낙찰 이력** — {m['line']}", ""]
+        if m.get("items"):
+            L += ["| 낙찰일 | 사업명 | 수요기관 | 낙찰 업체 | 낙찰 금액 | 낙찰률 | 비슷한 이유 |", "|---|---|---|---|---|---|---|"]
+            for h in m["items"]:
+                why = " · ".join(x for x in ("같은 기관" if h["same_org"] else "", "같은 사업 라인" if h.get("same_line") else "",
+                                             ("공통: " + ", ".join(h["common"])) if h["common"] else "") if x)
+                amt = f"{h['amount'] / 1e8:.1f}억 원" if h.get("amount") and h["amount"] >= 1e8 else (f"{h['amount'] / 1e4:,.0f}만 원" if h.get("amount") else "-")
+                L.append(f"| {h['date']} | {_md(h['name'][:40])} | {_md(h['org'][:20])} | {_md(h['winner'])}{' (우리)' if h['us'] else ''} | {amt} | "
+                         f"{h['rate'] if h['rate'] is not None else '-'}% | {why} |")
+            L.append("")
+        L += ["> 나라장터 낙찰정보 — 우리가 수집한 공고의 낙찰 결과만 봅니다(공고 수집을 시작한 뒤로 쌓임).", ""]
+    L += ["---", "", "# 근거", ""]
     return L
 
 

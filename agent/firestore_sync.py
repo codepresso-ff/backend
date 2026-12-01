@@ -221,6 +221,11 @@ def iter_site_docs() -> Iterator[tuple[str, dict]]:
         yield from wiki_export.iter_docs()
     except (Exception, SystemExit) as e:  # 위키가 없어도 공고 동기화는 계속
         print(f"  ⚠ 위키 계층 생성 실패: {e}")
+    import work_export  # 제안 진행(STEP 04~07) 공고별 작업 상태
+    try:
+        yield from work_export.iter_docs()
+    except (Exception, SystemExit) as e:  # 작업 문서가 실패해도 공고 동기화는 계속
+        print(f"  ⚠ 제안 진행 작업 문서 생성 실패: {e}")
     import company_export  # 회사 정보 탭(위키 핵심 값)
     try:
         yield "site/company", company_export.build()

@@ -33,6 +33,7 @@ STEP 02 자격 검토가 쓰는 기준 데이터는 같은 DB의 `facts`(사람�
 | `site/summary` | 사이트 공고 목록 | `site_export.py` |
 | `site/company` | 사이트 회사 정보·자료 DB: 위키 엔티티 핵심 값·충돌 페이지·작업 기록·보유 자료 목록(유효기간) | `company_export.py` (위키 `LLM_WIKI_DIR`) |
 | `site_details/{공고번호-차수}` | 사이트 공고별 요약·담당자 할 일·질의 | `site_export.py` |
+| `work/{공고}` | 제안 진행(STEP 04~07) 작업 상태: 담당자 작업 상태, A05 커리큘럼 · A06 증빙 · A07 본문 · 질의, A08 통합, A09 숫자 검증, A10 제출 검수, A11 결과 · 회고 (개인 휴대전화 가림, 대외비 문자열이 있으면 만들지 않음) | `work_export.py` (`data/output/<공고>/step04~07`) |
 | `meta/sync` | 마지막 동기화 시각과 건수 | — |
 
 변환 규칙
@@ -80,7 +81,7 @@ chmod 600 .env
 
 ## 운영
 
-5. **사이트 입력 10분마다 반영 (선택, 권장)**: 사이트에서 내린 참여 결정과 공고 직접 추가 요청을 파이프라인에 반영하고(`agent/web_inputs.py`: 참여면 STEP 03 ⑧ 담당자 요청 생성, 직접 추가는 공개 인터넷 주소만 받음) 바뀐 것이 있을 때만 동기화합니다. 정기 실행(`run_daily.sh`)도 시작할 때 한 번 반영합니다.
+5. **사이트 입력 10분마다 반영 (선택, 권장)**: 사이트에서 내린 참여 결정 · 공고 직접 추가 요청 · 제안 진행 요청(`work_inputs`)을 파이프라인에 반영하고(`agent/web_inputs.py`: 참여면 STEP 03 ⑧ 담당자 요청 + A05 · A06 · A07 초안, 직접 추가는 공개 인터넷 주소만 받음, 제안 진행 요청은 각 Agent 명령 — 작업 완료 · 통합 · 질의 답변 · 검수 승인 · 투찰/제출 · 결과 · 회고) 바뀐 것이 있을 때만 동기화합니다. 정기 실행(`run_daily.sh`)도 시작할 때 한 번 반영합니다.
    ```bash
    sudo cp scripts/systemd/proposal-inputs.service scripts/systemd/proposal-inputs.timer /etc/systemd/system/
    sudo systemctl daemon-reload && sudo systemctl enable --now proposal-inputs.timer

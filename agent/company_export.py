@@ -7,6 +7,11 @@
                                           items: [{label, value, status, cls, fact?}], sources: [{doc, path, authority}]}]}]
     conflicts      [{path, title, fact_id, status, grade, decider, updated}]   위키 충돌 페이지(정합성 앱과 대조용)
     log            [{date, op, title, lines}]                                   위키 작업 기록(log.md, 최신순)
+    natures        {고정, 누적, 갱신: 페이지 수}
+
+저장과 화면을 떼어 놓는다(ff/llm-wiki/CLAUDE.md 3.6·9장). 위키는 정보를 성격별 모양으로 저장하고(고정 = 지금 값 + 시점별 기록,
+누적 = 기록 1건 1페이지, 갱신 = 지금 값 + 이력), 여기서 화면이 읽던 모양 그대로 조립한다. 새 정보는 필드를 더하기만 한다:
+page.nature·page.record_key, item.nature·item.history, 회사 페이지의 '누적 기록에서 센 값' 항목.
 
 정합성 확인 앱의 결정(facts·logs)은 화면이 Firestore 에서 직접 읽어 이 값 위에 덮어 보여 줍니다(여기서는 위키 상태만 담음).
 
@@ -32,6 +37,7 @@ GROUPS = [
     ("company", "회사 기본정보"), ("cert", "인증·수상·등급"), ("project", "수행 실적"),
     ("person", "인력"), ("curriculum", "커리큘럼"), ("bid", "지난 입찰·제안"),
 ]
+HIST = {"고정": ("## 시점별 기록", "시점별 기록"), "갱신": ("## 이력", "이전 값")}
 LOG_HEAD = re.compile(r"^## \[(\d{4}-\d{2}-\d{2})\]\s*(\w+)\s*\|\s*(.+)$")
 
 
@@ -94,6 +100,39 @@ def documents(groups: list[dict], mf: dict) -> list[dict]:
     return out
 
 
+def _label(cell: str) -> str:
+    return wc._clean(re.sub(r"`?\{\{fact:[\w.]+\}\}`?", "", cell))[:60]
+
+
+def _history(body: str, nature: str) -> dict[str, list[dict]]:
+    """고정 '시점별 기록' / 갱신 '이력' 표 → 항목 이름별 행(최신순: 표 아래쪽이 나중에 쌓인 행)."""
+    if nature not in HIST:
+        return {}
+    out: dict[str, list[dict]] = {}
+    for cells in wc._table(body, HIST[nature][0]):
+        if len(cells) >= 3:
+            out.setdefault(_label(cells[0]), []).append({"value": wc._clean(cells[1])[:160], "at": wc._clean(cells[2])[:60]})
+    return {k: list(reversed(v)) for k, v in out.items()}
+
+
+def _records(groups: list[dict]) -> dict | None:
+    """누적 기록을 세어 회사 페이지에 붙일 항목. 실적은 페이지 + 목록 페이지 표의 행, 발주처는 record_key 첫 칸."""
+    projects = next((g["pages"] for g in groups if g["key"] == "project"), [])
+    bids = next((g["pages"] for g in groups if g["key"] == "bid"), [])
+    clients, n_page, n_list = set(), 0, 0
+    for pg in projects:
+        if pg.get("record_key") == "목록":
+            n_list += len(pg["items"])
+            clients |= {it["label"] for it in pg["items"]}
+        elif pg.get("record_key"):
+            n_page += 1
+            clients.add(pg["record_key"].split(" / ")[0])
+    if not (n_page or n_list or bids):
+        return None
+    return {"label": "누적 기록에서 센 값", "value": f"수행 실적 {n_page + n_list}건 (발주처 {len(clients)}곳) · 입찰·제안 {len(bids)}건",
+            "status": f"위키 누적 기록에서 셈 · 실적 페이지 {n_page}건 + 엑셀 목록 {n_list}건", "cls": "확인", "nature": "누적", "derived": True}
+
+
 def build() -> dict:
     pages = wc.load_pages()
     if not pages:
@@ -108,35 +147,51 @@ def build() -> dict:
             meta = _meta(pg["path"])
             if meta.get("entity_type") != key:
                 continue
+            nature = meta.get("nature", "")
+            hist = _history(pg["body"], nature)
             items = []
             for cells in wc._table(pg["body"]):
                 if len(cells) < 2:
                     continue
                 fid = (re.search(r"\{\{fact:([\w.]+)\}\}", cells[0]) or [None, None])[1]
                 status = cells[2] if len(cells) > 2 else ""
-                items.append({"label": wc._clean(re.sub(r"`?\{\{fact:[\w.]+\}\}`?", "", cells[0]))[:60],
-                              "value": wc._clean(cells[1])[:160], "status": wc._clean(status)[:80],
-                              "cls": wc.classify(cells[1], status, None), **({"fact": fid} if fid else {})})
+                label, st = _label(cells[0]), wc._clean(status)[:80]
+                rows = hist.get(label, [])
+                if rows:  # 화면은 status 한 줄만 보므로 기록 수를 거기 덧붙임(cls 는 원래 상태로 가름)
+                    st = f"{st} · {HIST[nature][1]} {len(rows)}건" if st else f"{HIST[nature][1]} {len(rows)}건"
+                items.append({"label": label, "value": wc._clean(cells[1])[:160], "status": st,
+                              "cls": wc.classify(cells[1], status, None), **({"fact": fid} if fid else {}),
+                              **({"nature": nature} if nature else {}), **({"history": rows} if rows else {})})
             srcs = meta.get("sources") or []
             srcs = srcs if isinstance(srcs, list) else [srcs]
             updated = meta.get("updated", "")
             latest = max(latest, updated)
-            sel.append({"path": pg["path"], "title": pg["title"], "entity_type": key, "created": meta.get("created", ""),
+            sel.append({"path": pg["path"], "title": pg["title"], "entity_type": key, "nature": nature,
+                        **({"record_key": meta["record_key"]} if meta.get("record_key") else {}), "created": meta.get("created", ""),
                         "updated": updated, "confidence": pg["confidence"], "summary": pg["summary"], "items": items,
                         "sources": [{"doc": s, "path": mf.get(s, {}).get("path", "").replace("교육생배포/", ""),
                                      "authority": mf.get(s, {}).get("authority")} for s in srcs]})
         if sel:
             groups.append({"key": key, "label": label, "pages": sel})
+    rec = _records(groups)
+    if rec and groups and groups[0]["key"] == "company" and groups[0]["pages"]:
+        groups[0]["pages"][0]["items"].append(rec)
+    natures: dict[str, int] = {}
+    for g in groups:
+        for pg in g["pages"]:
+            if pg["nature"]:
+                natures[pg["nature"]] = natures.get(pg["nature"], 0) + 1
     conflicts = []
     for pg in pages:
         if pg["type"] == "conflict":
             meta = _meta(pg["path"])
             conflicts.append({"path": pg["path"], "title": pg["title"], "fact_id": meta.get("fact_id", ""),
                               "status": meta.get("status", ""), "grade": meta.get("grade", ""),
+                              "nature": meta.get("nature", ""), "kind": meta.get("kind", ""), "resolution": meta.get("resolution", ""),
                               "decider": meta.get("decider", ""), "updated": meta.get("updated", "")})
     log_p = wc.wiki_dir() / "wiki" / "log.md"
     return {"generated_at": dt.datetime.now().isoformat(timespec="seconds"), "wiki_updated": latest,
-            "groups": groups, "conflicts": conflicts, "documents": documents(groups, mf),
+            "groups": groups, "natures": natures, "conflicts": conflicts, "documents": documents(groups, mf),
             "log": parse_log(log_p.read_text(encoding="utf-8")) if log_p.exists() else []}
 
 

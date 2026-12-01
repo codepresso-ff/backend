@@ -56,6 +56,12 @@ def test_part_view():
     assert we.part_view("04-4", {"status": "통합 완료 · 규격 확인 필요"}).startswith("통합 완료")
 
 
+def test_targets_ignore_bare_commas():
+    import step04_curriculum as a05
+    g = a05.targets([{"id": "R1", "text": "대상: 재학생, 교직원 등 , 명 내외 · 총 1,200시간 · 30명 이상"}])   # ', 명'(숫자 없음)에서 멈추지 않음
+    assert g["hours"]["value"] == 1200 and g["people"]["value"] == 30
+
+
 def test_flow_via_site_inputs(tmp=ROOT / "tests" / "_tmp_flow"):
     if not (ROOT / "data" / "output" / NID / "step03_RFP분석.json").exists():
         print(f"  ({NID} 결과 없음: 건너뜀)")

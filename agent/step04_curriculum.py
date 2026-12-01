@@ -40,14 +40,14 @@ def targets(reqs: list[dict]) -> dict:
 
     for r in reqs:
         t = r["text"]
-        for m in re.finditer(r"총\s*([\d,]{1,5})\s*시간|([\d,]{1,5})\s*시간\s*(?:이상|으로|과정|운영)", t):
+        for m in re.finditer(r"총\s*(\d[\d,]{0,4})\s*시간|(\d[\d,]{0,4})\s*시간\s*(?:이상|으로|과정|운영)", t):
             keep("hours", int((m.group(1) or m.group(2)).replace(",", "")), r["id"], t)
         for m in re.finditer(r"(\d{1,3})\s*(회차|차시|회|기수|차수)", t):
             if m.group(2) in ("회차", "차시", "회") and int(m.group(1)) < 200:
                 keep("sessions", int(m.group(1)), r["id"], t)
             elif m.group(2) in ("차수", "기수"):
                 keep("rounds", int(m.group(1)), r["id"], t)
-        for m in re.finditer(r"([\d,]{1,6})\s*명\s*(내외|이상|이내|규모)?", t):
+        for m in re.finditer(r"(\d[\d,]{0,5})\s*명\s*(내외|이상|이내|규모)?", t):
             v = int(m.group(1).replace(",", ""))
             if 5 <= v <= 100000:
                 keep("people", v, r["id"], t)

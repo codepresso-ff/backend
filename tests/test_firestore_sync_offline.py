@@ -100,6 +100,16 @@ def test_plan_only_changed():
     assert len(fs.plan(con, docs, full=True)) == len(docs)
 
 
+
+def test_hash_ignores_generated_at():
+    a = {"x": 1, "generated_at": "2026-12-01T23:03:46", "summary": {"generated_at": "a", "d_day": 3}}
+    b = {"x": 1, "generated_at": "2026-12-01T23:05:47", "summary": {"generated_at": "b", "d_day": 3}}
+    assert fs.content_hash(a) == fs.content_hash(b)                                  # 시각만 다르면 같은 문서
+    assert fs.content_hash(a) != fs.content_hash({**a, "summary": {"generated_at": "a", "d_day": 2}})   # D-day 는 진짜 변경
+    c1 = {"i": 0, "json": '{"generated_at": "2026-12-01T23:03:46", "v": 1}'}
+    c2 = {"i": 0, "json": '{"generated_at": "2026-12-01T23:05:47", "v": 1}'}
+    assert fs.content_hash(c1) == fs.content_hash(c2)                                # 나눠 올린 조각도 같음
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

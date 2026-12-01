@@ -122,8 +122,23 @@ def doc_id(s: str) -> str:
     return s.encode("utf-8")[:1500].decode("utf-8", "ignore")
 
 
+VOLATILE = ("generated_at",)   # 실행할 때마다 바뀌는 '만든 시각' — 내용이 같으면 다시 올리지 않게 비교에서 뺌
+_VOLATILE_RE = re.compile(r'"(?:' + "|".join(VOLATILE) + r')": "[^"]*"')
+
+
+def _stable(v):
+    if isinstance(v, dict):
+        return {k: _stable(x) for k, x in v.items() if k not in VOLATILE}
+    if isinstance(v, list):
+        return [_stable(x) for x in v]
+    if isinstance(v, str) and '"generated_at"' in v:   # 1MB를 넘어 JSON 문자열로 나눈 조각(chunks/n.json)
+        return _VOLATILE_RE.sub("", v)
+    return v
+
+
 def content_hash(data) -> str:
-    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    """바뀐 문서만 올리기 위한 지문. 만든 시각(generated_at)은 빼고 셈 → Firestore의 generated_at 은 '마지막으로 내용이 바뀐 시각'."""
+    return hashlib.sha256(json.dumps(_stable(data), ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
 def split_big(path: str, data: dict) -> list[tuple[str, dict]]:

@@ -61,14 +61,21 @@ chmod 600 .env
    sudo chown proposal: /etc/proposal-agent/firebase.json && sudo chmod 600 /etc/proposal-agent/firebase.json
    ```
    `.env`에 `FIREBASE_CREDENTIALS=/etc/proposal-agent/firebase.json`.
-2. **회사 자료 복사**: 자격 검토가 쓰는 `data/03_회사자료/`(와 시연용 `data/01_예시공고/` 등)는 git에 없습니다. 기존 PC에서 서버의 `/opt/proposal-agent/data/`로 직접 옮깁니다. 기존 `data/proposal.db`도 옮기면 이력과 '이어서 수집'이 그대로 이어집니다.
-3. **확인**
+2. **위키(STEP 00 DB) 받기**: 회사 정보 · 자료 DB 화면과 자격 검토가 읽는 위키는 별도 git 저장소(`codepresso-ff/wiki`, 비공개)입니다. backend 옆 `ff/llm-wiki` 자리에 받습니다(`.env`의 `LLM_WIKI_DIR` 기본값과 같음).
+   ```bash
+   sudo mkdir -p /opt/ff && sudo chown proposal: /opt/ff
+   sudo -u proposal git clone https://github.com/codepresso-ff/wiki.git /opt/ff/llm-wiki
+   ```
+   - 정기 실행이 매일 `wiki_ingest.py pull`로 최신 판을 받습니다(fast-forward만). 받기만 하면 읽기 권한 인증(배포 키 등)으로 충분합니다.
+   - 서버에서 `wiki_ingest.py apply`까지 하려면 쓰기 권한이 필요합니다. 커밋 작성자도 정해 둡니다: `sudo -u proposal git -C /opt/ff/llm-wiki config user.name "proposal-agent"`(`user.email`도 같이).
+3. **회사 자료 복사**: 자격 검토가 쓰는 `data/03_회사자료/`(와 시연용 `data/01_예시공고/` 등)는 git에 없습니다. 기존 PC에서 서버의 `/opt/proposal-agent/data/`로 직접 옮깁니다. 기존 `data/proposal.db`도 옮기면 이력과 '이어서 수집'이 그대로 이어집니다.
+4. **확인**
    ```bash
    .venv/bin/python agent/step01_bid_collector.py ping
    .venv/bin/python agent/firestore_sync.py --dry-run
    .venv/bin/python agent/firestore_sync.py --full      # 처음 한 번 전체 업로드
    ```
-4. **매일 08:00 자동 실행 (systemd 권장)**: 서버 시간대와 상관없이 한국 시간 08:00에 돌고, 꺼져 있던 날은 켜질 때 한 번 돌립니다.
+5. **매일 08:00 자동 실행 (systemd 권장)**: 서버 시간대와 상관없이 한국 시간 08:00에 돌고, 꺼져 있던 날은 켜질 때 한 번 돌립니다.
    ```bash
    sudo cp scripts/systemd/proposal-agent.service scripts/systemd/proposal-agent.timer /etc/systemd/system/
    sudo systemctl daemon-reload
@@ -81,7 +88,7 @@ chmod 600 .env
 
 ## 운영
 
-5. **사이트 입력 10분마다 반영 (선택, 권장)**: 사이트에서 내린 참여 결정 · 공고 직접 추가 요청 · 제안 진행 요청(`work_inputs`)을 파이프라인에 반영하고(`agent/web_inputs.py`: 참여면 STEP 03 ⑧ 담당자 요청 + A05 · A06 · A07 초안, 직접 추가는 공개 인터넷 주소만 받음, 제안 진행 요청은 각 Agent 명령 — 작업 완료 · 통합 · 질의 답변 · 검수 승인 · 투찰/제출 · 결과 · 회고) 바뀐 것이 있을 때만 동기화합니다. 정기 실행(`run_daily.sh`)도 시작할 때 한 번 반영합니다.
+6. **사이트 입력 10분마다 반영 (선택, 권장)**: 사이트에서 내린 참여 결정 · 공고 직접 추가 요청 · 제안 진행 요청(`work_inputs`)을 파이프라인에 반영하고(`agent/web_inputs.py`: 참여면 STEP 03 ⑧ 담당자 요청 + A05 · A06 · A07 초안, 직접 추가는 공개 인터넷 주소만 받음, 제안 진행 요청은 각 Agent 명령 — 작업 완료 · 통합 · 질의 답변 · 검수 승인 · 투찰/제출 · 결과 · 회고) 바뀐 것이 있을 때만 동기화합니다. 정기 실행(`run_daily.sh`)도 시작할 때 한 번 반영합니다.
    ```bash
    sudo cp scripts/systemd/proposal-inputs.service scripts/systemd/proposal-inputs.timer /etc/systemd/system/
    sudo systemctl daemon-reload && sudo systemctl enable --now proposal-inputs.timer

@@ -24,11 +24,28 @@ report.json(status: review) · changes.diff   ← 사람이 검토
    ▼                        ▼
 실제 위키 반영 · 구조 HTML 재생성     status: rejected
 inbox 원본 → inbox/processed/<id>/
+   │  scripts/commit.py (커밋 전 검사: 원본·비밀 파일 · 휴대전화 · log.md 추가만 · lint)
+   ▼
+위키 git 커밋(메시지 = log.md 머리글) → push → GitHub codepresso-ff/wiki
 ```
 
 - **새 원본 위치**: `ff/자료_추가/<파일>`(원래 배포 자료 `교육생배포/`는 고치지 않음). 텍스트는 `_cache/자료_추가__<파일>.txt`, 문서 등록은 `llm-wiki/chunks/extra_docs.json`(`chunk.py`가 읽음).
 - **텍스트 변환**: backend의 `step02_doc_converter.convert_file`(HWP·HWPX·PDF·DOCX·XLSX·TXT). 결과를 `chunk.py`가 읽는 `_cache` 형식으로 바꿉니다.
-- **적용 안전장치**: 실행 시점의 실제 파일 해시를 `report.json`에 남기고, 적용할 때 실제 위키가 그 사이 바뀌었으면 거부합니다(다시 run).
+- **적용 안전장치**: 실행 시점의 실제 파일 해시와 위키 커밋(`base_commit`)을 `report.json`에 남기고, 적용할 때 실제 위키가 그 사이 바뀌었거나 위키에 커밋하지 않은 변경이 있으면 거부합니다(다시 run 하거나 먼저 커밋).
+
+## 형상관리 (git)
+
+위키 폴더 `ff/llm-wiki`는 git 저장소입니다(GitHub `codepresso-ff/wiki`, 비공개). 규칙은 위키의 `CLAUDE.md` 10장과 `README.md`에 있습니다.
+
+| 시점 | 하는 일 |
+|---|---|
+| `apply` | 반영 → lint · 구조 HTML → 위키 `scripts/commit.py -m "<log.md 머리글>"`로 커밋 → `WIKI_GIT_PUSH`(기본 1)면 `--push`. 결과는 `report.json`의 `git`(`commit`, `pushed`, `push_error`) |
+| 커밋 실패 | 커밋 전 검사에 걸리면 `IngestError`(위키 파일은 이미 반영됨). 고친 뒤 위키에서 `python3 scripts/commit.py --push` |
+| 올리기 실패 | 커밋은 남고 경고만 출력. 다음 `commit.py --push`가 같이 올림 |
+| 정기 실행 | `run_daily.sh`가 시작할 때 `wiki_ingest.py pull`(fast-forward만)로 최신 위키를 받은 뒤 회사 정보 · 자료 DB를 Firestore에 올림 |
+
+- 원본(`자료_추가/`, `교육생배포/`)과 원문 캐시(`_cache/`)는 위키 저장소 밖이라 커밋되지 않습니다. 회사 문서 보관소에 따로 둡니다.
+- 서버에서 `apply`까지 하려면 위키 저장소에 쓰기 권한이 있는 인증(배포 키 등)이 필요합니다. 받기만 하면 읽기 권한으로 충분합니다.
 
 ## Claude 호출
 
@@ -53,7 +70,7 @@ inbox 원본 → inbox/processed/<id>/
 ## 남은 일
 
 - 사이트(front) 검토 화면: `report.json`·diff를 Firestore에 올리고 대표·담당자가 승인/거절.
-- 매일 08:00 실행에 연결(inbox에 문서가 있을 때만).
+- 매일 08:00 실행에서 새 문서 `run` 자동 시작(inbox에 문서가 있을 때만). 위키 받기(`pull`)는 연결됨.
 - 적용 뒤 공개용 위키 구조 HTML 배포(`verify-app` hosting)는 아직 수동입니다.
 
 ## 테스트
@@ -62,4 +79,4 @@ inbox 원본 → inbox/processed/<id>/
 python tests/test_wiki_ingest_offline.py
 ```
 
-가짜 Claude 클라이언트가 정해진 도구 호출을 돌려주는 방식이라 API 키·네트워크·비용이 들지 않습니다. 위키 복사본에서 run → 이른 finish 거부 → 경로 밖 쓰기 거부 → 검사 통과 → 실제 위키 변경 시 적용 거부 → apply까지 확인합니다.
+가짜 Claude 클라이언트가 정해진 도구 호출을 돌려주는 방식이라 API 키·네트워크·비용이 들지 않습니다. 위키 복사본(임시 git 저장소 + 임시 bare 원격)에서 run → 이른 finish 거부 → 경로 밖 쓰기 거부 → 검사 통과 → 커밋 안 된 변경이 있으면 적용 거부 → apply → 커밋 메시지 = 로그 머리글 · 원격에 올라감 · 원본은 커밋 안 됨 → pull까지 확인합니다.

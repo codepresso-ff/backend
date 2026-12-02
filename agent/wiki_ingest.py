@@ -10,8 +10,11 @@ Claude는 문서를 읽고 위키 페이지를 쓰는 일만 맡습니다(도구
                lint 문제 0이 될 때까지 합니다. 실제 위키는 건드리지 않습니다.
                결과: report.json(요약·바뀐 파일·새 충돌·토큰 사용량), changes.diff(사람이 읽는 차이)
     3. 사람이 changes.diff 를 검토합니다.
-    4. apply : 실제 위키에 반영하고(실행 뒤 위키가 바뀌었으면 거부), 구조 HTML을 다시 만들고, inbox 의 원본을 옮깁니다.
+    4. apply : 실제 위키에 반영하고(실행 뒤 위키가 바뀌었거나 커밋 안 된 변경이 있으면 거부), 구조 HTML을 다시 만들고,
+               inbox 의 원본을 옮긴 뒤 위키 git 저장소(codepresso-ff/wiki)에 커밋하고 올립니다.
+               커밋 메시지는 이번 실행이 log.md 에 남긴 머리글(`[날짜] ingest | …`)입니다.
        reject: 반영하지 않고 닫습니다.
+    pull : 위키 저장소의 최신 판을 받습니다(fast-forward 만). 서버 정기 실행이 먼저 부릅니다.
 
 규칙(CLAUDE.md)
     - 충돌 값은 정하지 않습니다. 새 충돌은 conflict 페이지(status: 기준데이터미등록)로만 표시하고,
@@ -23,11 +26,13 @@ Claude는 문서를 읽고 위키 페이지를 쓰는 일만 맡습니다(도구
     WIKI_INGEST_MODEL     기본 claude-opus-5-5
     WIKI_INGEST_EFFORT    기본 high (low | medium | high | xhigh | max)
     LLM_WIKI_DIR          위키 위치(기본 저장소 옆 ../ff/llm-wiki)
+    WIKI_GIT_PUSH         적용 뒤 원격에 올릴지(기본 1, 0 이면 커밋만)
 
 사용법
     python agent/wiki_ingest.py run [--max-turns 60]
     python agent/wiki_ingest.py list
-    python agent/wiki_ingest.py apply <run_id> [--upload]   # --upload: 회사 정보(site/company)도 다시 올림
+    python agent/wiki_ingest.py apply <run_id> [--upload] [--no-push]   # --upload: 회사 정보(site/company)도 다시 올림
+    python agent/wiki_ingest.py pull
     python agent/wiki_ingest.py reject <run_id> --reason "..."
 """
 
@@ -86,6 +91,57 @@ def sha(p: Path) -> str:
 
 class IngestError(RuntimeError):
     pass
+
+
+# ---------------------------------------------------------------------------
+# 위키 git 저장소(ff/llm-wiki, GitHub codepresso-ff/wiki). 커밋 · 올리기 · 받기는 위키의 scripts/commit.py 가 맡음
+# ---------------------------------------------------------------------------
+def wiki_is_repo() -> bool:
+    return (wiki_root() / ".git").exists()
+
+
+def _git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=wiki_root(), capture_output=True, text=True, encoding="utf-8")
+
+
+def wiki_head() -> str:
+    return _git("rev-parse", "HEAD").stdout.strip() if wiki_is_repo() else ""
+
+
+def wiki_dirty() -> list[str]:
+    """커밋하지 않은 변경(무시 파일 제외). 저장소가 아니면 []."""
+    return [ln[3:] for ln in _git("status", "--porcelain").stdout.splitlines() if ln.strip()] if wiki_is_repo() else []
+
+
+def _commit_py(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(wiki_root() / "scripts" / "commit.py"), *args],
+                          cwd=wiki_root(), capture_output=True, text=True, encoding="utf-8")
+
+
+def wiki_commit(message: str, push: bool) -> dict:
+    """위키 변경을 커밋(커밋 전 검사 포함)하고 push 면 올림. {'commit', 'pushed', 'push_error'}."""
+    if not wiki_is_repo():
+        return {"commit": "", "pushed": False, "push_error": "위키가 git 저장소가 아님 - 커밋하지 않음"}
+    before = wiki_head()
+    r = _commit_py("-m", message)
+    if r.returncode:
+        raise IngestError("위키 커밋 실패(위키 파일은 이미 반영됨, 고친 뒤 scripts/commit.py 로 커밋): " + (r.stdout + r.stderr)[-1500:])
+    head = wiki_head()
+    out = {"commit": head if head != before else "", "pushed": False, "push_error": ""}
+    if push:
+        p = _commit_py("--push")
+        out["pushed"] = p.returncode == 0
+        out["push_error"] = "" if out["pushed"] else (p.stdout + p.stderr)[-800:]
+    return out
+
+
+def wiki_pull() -> str:
+    if not wiki_is_repo():
+        return "위키가 git 저장소가 아님 - 받지 않음"
+    r = _commit_py("--pull")
+    if r.returncode:
+        raise IngestError("위키 받기 실패: " + (r.stdout + r.stderr)[-800:])
+    return r.stdout.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +262,8 @@ def to_cache_text(src: Path, rel: str) -> str:
         m = re.match(r"^<!-- page (\d+) -->$", ln.strip())
         if m:
             lines.append(f"--- p{m.group(1)}")
+        elif re.fullmatch(r"<!--.*-->", ln.strip()):   # 변환기 표시(<!-- section n --> 등)는 청크에 넣지 않음
+            continue
         elif ln.startswith("## 시트:"):
             lines.append("## sheet: " + ln.split(":", 1)[1].strip())
         elif re.fullmatch(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?", ln.strip()):
@@ -439,9 +497,11 @@ def make_diff(ws_root: Path, real_root: Path, changes: list[dict]) -> str:
     return "\n".join(parts)
 
 
-def append_log(ws: Workspace, run_id: str, agent: Agent, result: dict) -> None:
+def append_log(ws: Workspace, run_id: str, agent: Agent, result: dict) -> str:
+    """log.md 에 이번 실행 항목을 더하고 머리글(커밋 메시지로 씀)을 돌려줌."""
     files = ", ".join(agent.registered)
-    lines = [f"\n## [{dt.date.today().isoformat()}] ingest | {files} (자동 · 실행 {run_id})",
+    head = f"[{dt.date.today().isoformat()}] ingest | {files} (자동 · 실행 {run_id})"
+    lines = [f"\n## {head}",
              "- 원본: " + ", ".join(f"`{r['path']}` → {r['slug']} 청크 {r['chunks']}개" for r in agent.registered.values()),
              "- 바꾼 페이지: " + ", ".join(f"[[{p}]]" for p in sorted(agent.written)),
              "- 요약: " + re.sub(r"\s+", " ", result["summary"])[:600]]
@@ -451,6 +511,7 @@ def append_log(ws: Workspace, run_id: str, agent: Agent, result: dict) -> None:
         lines.append("- 사람이 판단할 것: " + re.sub(r"\s+", " ", result["notes"])[:600])
     log = ws.wiki / "wiki" / "log.md"
     log.write_text(log.read_text(encoding="utf-8").rstrip("\n") + "\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    return head
 
 
 def inbox_files() -> list[Path]:
@@ -467,12 +528,13 @@ def run(max_turns: int = 60, client=None) -> dict:
     ws = Workspace.create(run_dir)
     agent = Agent(ws, files, client=client)
     report = {"id": run_id, "status": "running", "created_at": dt.datetime.now().isoformat(timespec="seconds"),
-              "model": agent.model, "effort": agent.effort, "inbox": [nfc(p.name) for p in files]}
+              "model": agent.model, "effort": agent.effort, "inbox": [nfc(p.name) for p in files],
+              "base_commit": wiki_head()}
     try:
         result = agent.run(max_turns)
         if result.get("aborted"):
             raise IngestError("Claude 가 반영하지 못함: " + result["summary"][:1500] + (" / " + result["notes"][:800] if result["notes"] else ""))
-        append_log(ws, run_id, agent, result)
+        report["log_head"] = append_log(ws, run_id, agent, result)
         final = ws.checks()                       # 로그·색인까지 넣은 최종 상태로 한 번 더
         if not final["ok"]:
             raise IngestError("최종 lint 실패: " + final["lint.py"]["out"][-1500:])
@@ -497,10 +559,14 @@ def load_report(run_id: str) -> tuple[Path, dict]:
     return run_dir, json.loads(p.read_text(encoding="utf-8"))
 
 
-def apply(run_id: str, upload: bool = False) -> dict:
+def apply(run_id: str, upload: bool = False, push: bool | None = None) -> dict:
     run_dir, rep = load_report(run_id)
     if rep["status"] != "review":
         raise IngestError(f"검토 대기 상태가 아닙니다: {rep['status']}")
+    dirty = wiki_dirty()
+    if dirty:
+        raise IngestError("위키에 커밋하지 않은 변경이 있어 적용하지 않습니다. 먼저 scripts/commit.py 로 커밋하거나 되돌리세요: "
+                          + ", ".join(dirty[:10]))
     real, ws_root = ff_root(), run_dir / "ff"
     stale = [c["path"] for c in rep["changes"] if sha(real / c["path"]) != c["base_sha"]]
     if stale:
@@ -523,11 +589,14 @@ def apply(run_id: str, upload: bool = False) -> dict:
         src = wiki_root() / "inbox" / name
         if src.exists():
             shutil.move(str(src), done / name)
+    if push is None:
+        push = env("WIKI_GIT_PUSH", "1") != "0"
+    git_result = wiki_commit(rep.get("log_head") or f"[{dt.date.today().isoformat()}] ingest | 자동 반영 (실행 {run_id})", push)
     if upload:
         import company_export
         company_export.export()
         company_export.upload(company_export.build())
-    rep |= {"status": "applied", "applied_at": dt.datetime.now().isoformat(timespec="seconds")}
+    rep |= {"status": "applied", "applied_at": dt.datetime.now().isoformat(timespec="seconds"), "git": git_result}
     (run_dir / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
     return rep
 
@@ -549,6 +618,8 @@ def main(argv=None) -> int:
     r = sub.add_parser("run"); r.add_argument("--max-turns", type=int, default=60)
     sub.add_parser("list")
     a = sub.add_parser("apply"); a.add_argument("run_id"); a.add_argument("--upload", action="store_true")
+    a.add_argument("--no-push", action="store_true", help="커밋만 하고 원격에 올리지 않음")
+    sub.add_parser("pull")
     j = sub.add_parser("reject"); j.add_argument("run_id"); j.add_argument("--reason", required=True)
     args = ap.parse_args(argv)
     try:
@@ -569,8 +640,15 @@ def main(argv=None) -> int:
                 print(f"{x['id']}  {x['status']:8s}  {', '.join(x.get('inbox', []))}")
             return 0
         if args.cmd == "apply":
-            rep = apply(args.run_id, args.upload)
-            print(f"적용함: {rep['id']} · 파일 {len(rep['changes'])}개")
+            rep = apply(args.run_id, args.upload, push=False if args.no_push else None)
+            g = rep["git"]
+            print(f"적용함: {rep['id']} · 파일 {len(rep['changes'])}개"
+                  + (f" · 커밋 {g['commit'][:7]}" if g["commit"] else "") + (" · 올림" if g["pushed"] else ""))
+            if g["push_error"]:
+                print("  ⚠ 올리지 못함(커밋은 남음, 나중에 scripts/commit.py --push):", g["push_error"].strip()[-300:])
+            return 0
+        if args.cmd == "pull":
+            print(wiki_pull())
             return 0
         if args.cmd == "reject":
             reject(args.run_id, args.reason)

@@ -1,5 +1,5 @@
 """위키 자동 반영(wiki_ingest) 오프라인 테스트 — Claude API 대신 정해진 도구 호출을 돌려주는 가짜 클라이언트로
-run → (검토) → apply 전체 흐름을 위키 복사본에서 확인합니다. 네트워크·API 키·비용 없음.
+run → (검토) → apply(커밋 · 올리기) 전체 흐름을 위키 복사본과 임시 git 원격에서 확인합니다. 네트워크·API 키·비용 없음.
 
     python tests/test_wiki_ingest_offline.py
 """
@@ -7,6 +7,7 @@ run → (검토) → apply 전체 흐름을 위키 복사본에서 확인합니�
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -22,12 +23,22 @@ DOC_TEXT = "실적증명서\n\n발주기관: 시험 공공기관 Z\n사업명: �
 
 def make_ff(tmp: Path) -> Path:
     ff = tmp / "ff"
-    for rel in ("llm-wiki/CLAUDE.md", "llm-wiki/scripts", "llm-wiki/wiki", "llm-wiki/chunks", "_cache", "verify-app/data/facts.seed.json"):
+    for rel in ("llm-wiki/CLAUDE.md", "llm-wiki/.gitignore", "llm-wiki/scripts", "llm-wiki/wiki", "llm-wiki/chunks", "_cache",
+                "verify-app/data/facts.seed.json"):
         s, d = REAL_WIKI.parent / rel, ff / rel
         d.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(s, d) if s.is_dir() else shutil.copy2(s, d)
     (ff / "llm-wiki/inbox").mkdir()
     (ff / "llm-wiki/inbox" / DOC).write_text(DOC_TEXT, encoding="utf-8")
+    # 위키를 git 저장소로(실제처럼), 원격은 임시 bare 저장소
+    remote = tmp / "remote.git"
+    git = lambda *a, cwd=ff / "llm-wiki": subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)  # noqa: E731
+    git("init", "-q", "--bare", str(remote), cwd=tmp)
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "test"); git("config", "user.email", "test@example.invalid")
+    git("remote", "add", "origin", str(remote))
+    r = subprocess.run([sys.executable, "scripts/commit.py", "-m", "init", "--push"], cwd=ff / "llm-wiki", capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
     return ff
 
 
@@ -145,15 +156,17 @@ def main():
         assert "cert-perf-test-z#001" in diff  # cite.py 가 각주를 청크 ID 로 바꿈
         assert rep["usage"]["requests"] == 9
 
-        # 적용 전 실제 위키가 바뀌면 거부
+        assert rep["base_commit"] and rep["log_head"].startswith("[") and "ingest | " in rep["log_head"]
+
+        # 적용 전 실제 위키가 바뀌면(커밋 안 된 변경) 거부
         page = ff / "llm-wiki/wiki/entities/projects/other-performance.md"
         orig = page.read_text(encoding="utf-8")
         page.write_text(orig + "\n", encoding="utf-8")
         try:
             wi.apply(rep["id"])
             raise AssertionError("바뀐 위키에 적용하면 안 됨")
-        except wi.IngestError:
-            pass
+        except wi.IngestError as e:
+            assert "커밋하지 않은 변경" in str(e), e
         page.write_text(orig, encoding="utf-8")
 
         # 적용
@@ -163,7 +176,19 @@ def main():
         man = json.loads((ff / "llm-wiki/chunks/manifest.json").read_text(encoding="utf-8"))
         assert any(m["doc"] == "cert-perf-test-z" and m["path"] == f"자료_추가/{DOC}" for m in man)
         assert "자동 · 실행" in (ff / "llm-wiki/wiki/log.md").read_text(encoding="utf-8")
-        assert json.loads((run_dir / "report.json").read_text(encoding="utf-8"))["status"] == "applied"
+        final = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+        assert final["status"] == "applied"
+        # 커밋(메시지 = 로그 머리글) · 원격에 올림 · 작업 트리 깨끗
+        g = final["git"]
+        assert g["commit"] and g["pushed"] and not g["push_error"], g
+        msg = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=ff / "llm-wiki", capture_output=True, text=True).stdout.strip()
+        assert msg == rep["log_head"], msg
+        remote_head = subprocess.run(["git", "--git-dir", str(tmp / "remote.git"), "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+        assert remote_head == g["commit"], (remote_head, g)
+        assert wi.wiki_dirty() == [], wi.wiki_dirty()
+        tracked = subprocess.run(["git", "ls-files"], cwd=ff / "llm-wiki", capture_output=True, text=True).stdout
+        assert "inbox/processed" not in tracked and DOC not in tracked   # 원본은 올리지 않음
+        assert "받음" in wi.wiki_pull()
         print("wiki_ingest offline tests ok")
     finally:
         os.chdir(cwd) if 'cwd' in locals() else None

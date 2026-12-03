@@ -395,6 +395,69 @@ def _found(words: list[str], text: str) -> list[str]:
     return sorted({w for w in words if _has(w, text)})
 
 
+def _secondary(words: list[str], text: str, m: dict) -> tuple[float, list[str]]:
+    hits = _found(words, text)
+    return min(len(hits) * m["secondary_each"], m["secondary_max"]), hits
+
+
+def fit_score(n_biz: str, clsfc: str, m: dict, caution: bool = False) -> dict:
+    """적합도 = 공고 유형(최대 50) + 회사 사업(최대 40) + 가점(각 10), 상한 100. 기준은 config/keywords.json 'fit_model'(= IA 추천 기준)."""
+    ai = _found(m["ai_words"], n_biz)
+    # ② 회사 사업 먼저(기타 유형 판단에 씀): 핵심어(또는 AI 관련어 + 활동어) 40, 없으면 보조어당 10(최대 20)
+    core_biz, best_b = [], None
+    for b in m["businesses"]:
+        core = _found(b.get("core", []), n_biz)
+        if not core and b.get("core_ai_with") and ai:
+            pair = _found(b["core_ai_with"], n_biz)
+            core = (ai[:2] + pair[:2]) if pair else []
+        if core:
+            core_biz.append(b["name"])
+            pts, hits, kind = m["business_core"], core, "핵심어"
+        else:
+            pts, hits = _secondary(b.get("secondary", []), n_biz, m)
+            kind = f"보조어 {len(hits)}개"
+        if pts and (not best_b or pts > best_b["points"]):
+            best_b = {"id": b["id"], "name": b["name"], "points": pts, "core": bool(core), "kind": kind, "hits": hits[:4]}
+    # ① 공고 유형: 핵심어 50, 없으면 보조어당 10(최대 20) × 유형 가중치. AI 관련어가 필요한 유형은 없으면 절반
+    best_t = None
+    for t in m["notice_types"]:
+        core = _found(t.get("signals", []), n_biz)
+        if not core and t.get("ai_with") and ai:
+            pair = _found(t["ai_with"], n_biz)
+            core = (ai[:2] + pair[:2]) if pair else []
+        base, hits = (m["type_max"], core) if core else _secondary(t.get("secondary", []), n_biz, m)
+        if not base:
+            continue
+        half = bool(t.get("needs_ai") and not ai)
+        pts = round(base * t["weight"] * (0.5 if half else 1), 1)
+        if not best_t or pts > best_t["points"]:
+            best_t = {"id": t["id"], "name": t["name"], "weight": t["weight"], "points": pts, "half": half, "core": bool(core),
+                      "kind": "핵심어" if core else f"보조어 {len(hits)}개", "hits": hits[:4]}
+    if not (best_t and best_t["core"]) and core_biz and (not best_t or best_t["points"] < m["other_type_points"]):
+        best_t = {"id": "기타", "name": "기타 유형", "weight": 0.8, "points": m["other_type_points"], "half": False, "core": False,
+                  "kind": "유형 핵심어 없이 사업 핵심어만", "hits": []}
+    # ③ 가점
+    bonus = []
+    if clsfc and any(c in clsfc for c in m["bonus_classifications"]):
+        bonus.append(f"조달분류 {clsfc}")
+    if len(core_biz) >= 2:
+        bonus.append("2개 이상 사업 연계(" + " · ".join(core_biz) + ")")
+    assets = [a["name"] for a in m["assets"] if _found(a["words"], n_biz)]
+    if assets:
+        bonus.append(" · ".join(assets) + "으로 대응")
+    tp, bp = (best_t or {}).get("points", 0), (best_b or {}).get("points", 0)
+    raw = tp + bp + m["bonus"] * len(bonus)
+    fit = int(round(max(0, min(100, raw))))
+    grade = "A" if fit >= 80 else ("B" if fit >= 50 else "C")   # 화면에 쓰지 않음(옛 필터 호환용)
+    parts = [f"공고 유형 {tp:g}" + (f"({best_t['name']} · {best_t['kind']}" + (f" × {best_t['weight']:g}" if best_t["id"] != "기타" else "")
+                                    + (" · AI 관련어 없어 절반" if best_t["half"] else "") + ")" if best_t else "(맞는 유형 없음)"),
+             f"사업 {bp:g}" + (f"({best_b['name']} {best_b['kind']})" if best_b else "(맞는 사업 없음)")]
+    parts += [f"가점 {m['bonus']}({x})" for x in bonus]
+    detail = f"적합도 {fit} = " + " + ".join(parts) + (" (상한 100)" if raw > 100 else "") + (" · 주의 패턴 있음(점수 반영 안 함)" if caution else "")
+    label = " / ".join(x for x in ((best_t or {}).get("name", ""), " · ".join(core_biz)) if x)   # '공고 유형 / 확인된 사업'(사업은 핵심어로 확인된 것만)
+    return {"fit": fit, "grade": grade, "type": best_t, "business": best_b, "business_names": core_biz, "bonus": bonus, "ai": ai, "detail": detail, "label": label}
+
+
 def classify(name: str, clsfc: str, kw: dict, grades: dict) -> dict:
     """공고명·공공조달분류명으로 수집 여부, 사업 라인, 등급, 근거를 정합니다."""
     n = _norm(name)
@@ -420,32 +483,24 @@ def classify(name: str, clsfc: str, kw: dict, grades: dict) -> dict:
     caution = [(g, w) for g, ws in kw["caution"].items() if not g.startswith("_") for w in _found(ws, n)]
 
     collected = bool(lines or act_hit or top_hit or in_cls or extra)
-    if lines:
-        caps = [ln.get("max_grade", "A") for ln in lines]
-        grade = "A" if "A" in caps else "B"
-        if not any(ln.get("max_grade", "A") == "A" for ln in lines):
-            grade = "B"
-    elif act_hit and (in_cls or targets):
-        grade = "B"
-        evidence.append("교육 활동: " + ", ".join(act_hit))
-    else:
-        grade = "C"
+    F = fit_score(n_biz, clsfc, kw["fit_model"], bool(caution))
+    grade = F["grade"]
+    evidence = [F["detail"]] + ([f"공고 유형 {F['type']['name']}: {', '.join(F['type']['hits'])}"] if F["type"] and F["type"]["hits"] else []) + \
+               ([f"사업 {F['business']['name']}: {', '.join(F['business']['hits'])}"] if F["business"] else [])
+    if not F["type"] and not F["business"]:
         hint = act_hit + top_hit + extra
         if hint:
             evidence.append("단어: " + ", ".join(hint))
-    if caution and grade == "A":
-        grade = "B"
     if in_cls:
         evidence.append(f"분류: {clsfc}")
     if targets:
         evidence.append("대상: " + ", ".join(targets))
-
-    fit = int(grades.get(grade, 25)) + min(max(len(lines) - 1, 0), 2) * 10 + (10 if targets else 0) - (15 if caution else 0)
     return {
         "collected": collected,
         "grade": grade,
-        "fit": max(min(fit, 100), 10),
-        "lines": ", ".join(ln["name"] for ln in lines),
+        "fit": F["fit"],
+        "fit_parts": F,
+        "lines": F["label"],   # 화면 표시: '공고 유형 / 확인된 사업'(예: 공공기관 AI 교육 용역 / AI 교육 · 직무 역량진단)
         "evidence": " · ".join(evidence),
         "exclude": ", ".join(sorted({g for g, _ in exclude})) + (f" ({', '.join(sorted({w for _, w in exclude}))})" if exclude else ""),
         "caution": ", ".join(sorted({g for g, _ in caution})) + (f" ({', '.join(sorted({w for _, w in caution}))})" if caution else ""),
@@ -459,17 +514,40 @@ def _band(value: float, bands: list[dict]) -> int:
     return 0
 
 
+def urgency_score(days: int | None, cfg: dict) -> int:
+    """결정 시급도: 남은 날 구간 점수. 마감일 없음 30, 마감 지남 0."""
+    if days is None:
+        return int(cfg.get("no_deadline_score", 30))
+    if days < 0:
+        return 0
+    return _band(days, cfg["deadline_days"])
+
+
+def budget_scale(budget: int | None, cfg: dict) -> int:
+    """예산 규모: 3억 원 이상 100, 그 아래는 예산 ÷ 3억 원 비례, 예산 없음 30."""
+    full = cfg.get("budget_full_won", 300_000_000)
+    if not budget:
+        return int(cfg.get("no_budget_score", 30))
+    return int(round(min(budget / full, 1) * 100))
+
+
 def priority_score(row: dict, fit: int, cfg: dict, now: dt.datetime) -> tuple[float, str]:
-    """우선순위와 계산식(보고서에 그대로 보여 줌)."""
+    """우선순위 = 적합도 × 60% + 결정 시급도 × 25% + 예산 규모 × 15%. 재공고는 점수 없이 표시만. 계산식을 그대로 돌려줌."""
     w = cfg["weights"]
     close = _parse_dt(row.get("bid_clse_dt"))
     days = (close - now).days if close else None
-    deadline = 0 if days is None or days < 0 else _band(days, cfg["deadline_days"])
-    budget = _band(row.get("budget") or 0, cfg["budget_won"]) if row.get("budget") else 0
-    renotice = 100 if row.get("re_ntce") == "Y" or row.get("prev_bid_no") else 0
-    score = round((fit * w["fit"] + deadline * w["deadline"] + budget * w["budget"] + renotice * w["renotice"]) / 100, 1)
-    d_txt = f"D-{days}" if days is not None and days >= 0 else ("마감" if days is not None else "마감일 없음")
-    detail = f"적합 {fit}×{w['fit']}% + 마감({d_txt}) {deadline}×{w['deadline']}% + 예산 {budget}×{w['budget']}% + 재공고 {renotice}×{w['renotice']}%"
+    urgency = urgency_score(days, cfg)
+    budget = budget_scale(row.get("budget"), cfg)
+    score = round((fit * w["fit"] + urgency * w["urgency"] + budget * w["budget"]) / 100, 1)
+    d_txt = f"D-{days}" if days is not None and days >= 0 else ("마감 지남" if days is not None else "마감일 없음")
+    b_txt = "예산 없음" if not row.get("budget") else f"{row['budget'] / 1e8:.1f}억 원"
+    tag = ""
+    if row.get("re_ntce") == "Y" or row.get("prev_bid_no"):
+        tag = " · [재공고]"
+    elif "추정" in (row.get("regroup_basis") or ""):
+        tag = " · [재공고 추정]"
+    detail = (f"적합도 {fit}×{w['fit']}% + 결정 시급도({d_txt}) {urgency}×{w['urgency']}% + 예산 규모({b_txt}) {budget}×{w['budget']}% = {score:g}"
+              + (tag + "(점수 반영 안 함 — 지난 공고가 왜 유찰됐는지 확인)" if tag else ""))
     return score, detail
 
 

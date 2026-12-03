@@ -1263,8 +1263,8 @@ def build_summary(out_dir: Path, rfp: dict | None, review: dict | None, notice: 
     wd = workdays_until(today, dl.date()) if dl and dday >= 0 else None
 
     adv, risk, conf = [], [], []
-    if notice.get("grade") in ("A", "B"):
-        adv.append({"text": f"회사 사업 라인 '{notice.get('lines') or '-'}'과 일치 ({notice['grade']}등급 · 추천도 {notice.get('priority') or 0:g})",
+    if (notice.get("fit") or 0) >= 80 and notice.get("lines"):
+        adv.append({"text": f"회사 사업과 맞는 공고 — {notice['lines']} (적합도 {notice.get('fit')} · 추천도 {notice.get('priority') or 0:g})",
                     "basis": "STEP 01 " + (notice.get("matched") or "")})
     free = [lbl for cid, lbl in (("Q3", "면허"), ("Q5", "지역"), ("Q6", "실적"), ("Q7", "신용등급")) if any(c["id"] == cid and c["status"] == "해당 없음" for c in checks)]
     if checks and not verdict["unmet"] and len(free) >= 2:

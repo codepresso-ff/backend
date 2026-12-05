@@ -98,6 +98,21 @@ def test_full_flow_a05_to_a08(tmp=ROOT / "tests" / "_tmp_step04"):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_docx_tables_and_bold(tmp=ROOT / "tests" / "_tmp_step04_docx"):
+    """통합본 .docx: Markdown 표는 실제 표로, **굵게**는 굵은 글씨로(기호가 남지 않음)."""
+    import step04_integrator as a08
+    from docx import Document
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        md = "## 운영규모\n\n| 대상 | 과정 수 |\n|---|---|\n| 고등학생 | 8개 |\n\n- **기관 연계 모집**: 직접 방문\n"
+        d = Document(a08.to_docx(md, tmp / "t.docx", 11))
+        assert len(d.tables) == 1 and d.tables[0].cell(1, 1).text == "8개" and d.tables[0].cell(0, 0).paragraphs[0].runs[0].bold
+        bullet = next(p for p in d.paragraphs if "기관 연계 모집" in p.text)
+        assert "**" not in bullet.text and bullet.runs[0].bold and bullet.runs[0].text == "기관 연계 모집"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")

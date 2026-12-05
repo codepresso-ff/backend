@@ -118,6 +118,40 @@ def test_seeded_errors_recall(tmp=ROOT / "tests" / "_tmp_step05"):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_db_filled_values_and_rfp_ids(tmp=ROOT / "tests" / "_tmp_step05_alias"):
+    """회사 자료 DB의 실제 키 모양('회사.<회사명>.임직원수', 글이 섞인 값)과 요구사항 번호로 인용한 발주처 숫자."""
+    import datetime as dt
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        meta = {"source": "회사소개서", "as_of": "2026-11-29", "version": "1", "confirmed_by": "경영지원팀장", "status": "확정"}
+        facts_path = tmp / "facts.json"
+        facts_path.write_text(json.dumps({"facts": [
+            {"key": "회사.러닝메이트랩.임직원수", "value": "39명 (제안서 2026-10-16)", **meta},
+            {"key": "회사.러닝메이트랩.2024년매출액", "value": "28억 원", **meta},
+            {"key": "회사.러닝메이트랩.2025년매출액", "value": "31억 원", **meta},
+            {"key": "회사.러닝메이트랩.누적수강생", "value": "21,000명 (2025-12)", **meta},
+            {"key": "인력.외부강사정다솔.생성형AI강의경력", "value": "5년", **meta},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        facts = c.Facts(facts_path)
+
+        class N:   # 제안요청서 숫자만 있는 공고
+            posted, deadline = dt.date(2026, 11, 27), dt.date(2026, 12, 8)
+            rfp = {"requirements": [{"text": "총 20개 과정, 400명 이상"}], "info": {}, "evaluation": {}}
+
+        def cls_of(line):
+            return [(x["class"], x["what"], x["value"]) for x in a09.check(N, facts, line)]
+        assert cls_of("- 임직원 수: 39명 · 2025년 매출액: 31억 원") == [("일치", "임직원수", "39명"), ("일치", "매출액", "31억 원")]
+        assert cls_of("러닝메이트랩은 임직원 45명입니다.")[0][:2] == ("불일치", "임직원수")
+        assert cls_of("매출액 28억 원 규모입니다.")[0][:2] == ("불일치", "매출액")   # 가장 최근 연도와 비교
+        assert cls_of("- 누적 수강생: 21,000명")[0][0] == "일치"
+        assert cls_of("- 강사: 생성형 AI 강의 경력 5년의 전문 강사")[0][0] == "일치"          # 이름 없이 DB 태그로 채운 값
+        assert ("발주처 요구치", "제안요청서의 인원", "400명") in cls_of("총 20개 과정, 400명 이상(R058)의 교육을 운영합니다.")
+        assert cls_of("교육생 만족도 4.8점을 달성했습니다.")[0][0] == "근거 없음"               # 근거 없는 숫자는 그대로 표시
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")

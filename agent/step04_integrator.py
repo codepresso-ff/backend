@@ -156,14 +156,40 @@ def spec_checks(n: c.Notice, text: str, files: list[Path]) -> tuple[list[dict], 
     return out, pages
 
 
+def _runs(par, text: str) -> None:
+    """'**굵게**'를 굵은 글씨로, 나머지는 그대로."""
+    for i, part in enumerate(re.split(r"\*\*(.+?)\*\*", text)):
+        if part:
+            par.add_run(part).bold = bool(i % 2)
+
+
 def to_docx(md: str, path: Path, font_pt: int) -> Path:
     from docx import Document
     from docx.shared import Pt
     doc = Document()
     st = doc.styles["Normal"]
     st.font.size = Pt(font_pt)
-    for ln in md.splitlines():
-        if ln.startswith("|") and re.fullmatch(r"\|[\s:\-|]+\|", ln.strip()):
+    lines, i = md.splitlines(), 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("|"):   # 연속된 표 줄 → 실제 표 (구분 줄은 건너뜀)
+            rows = []
+            while i < len(lines) and lines[i].startswith("|"):
+                if not re.fullmatch(r"\|[\s:\-|]+\|", lines[i].strip()):
+                    rows.append([x.strip() for x in lines[i].strip().strip("|").split("|")])
+                i += 1
+            if rows:
+                n = max(len(r) for r in rows)
+                t = doc.add_table(rows=len(rows), cols=n)
+                t.style = "Table Grid"
+                for r, row in enumerate(rows):
+                    for c, val in enumerate(row):
+                        par = t.cell(r, c).paragraphs[0]
+                        _runs(par, val)
+                        if r == 0:
+                            for run in par.runs:
+                                run.bold = True
+                doc.add_paragraph()
             continue
         if ln.startswith("# "):
             doc.add_heading(ln[2:], 0)
@@ -171,12 +197,11 @@ def to_docx(md: str, path: Path, font_pt: int) -> Path:
             doc.add_heading(ln[3:], 1)
         elif ln.startswith("### "):
             doc.add_heading(ln[4:], 2)
-        elif ln.startswith("|"):
-            doc.add_paragraph("  ".join(x.strip() for x in ln.strip().strip("|").split("|")))
-        elif ln.startswith(("- ", "  - ")):
-            doc.add_paragraph(ln.lstrip(" -"), style="List Bullet")
+        elif ln.startswith(("- ", "  - ", "* ")):
+            _runs(doc.add_paragraph(style="List Bullet"), re.sub(r"^\s*[-*]\s+", "", ln))
         elif ln.strip():
-            doc.add_paragraph(ln.lstrip("> "))
+            _runs(doc.add_paragraph(), ln.lstrip("> "))
+        i += 1
     path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(path)
     return path

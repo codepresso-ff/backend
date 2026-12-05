@@ -44,6 +44,11 @@ COMPANY_KEYS = [(re.compile(r"임직원|(?<![가-힣])직원(?!\s*(교육|연수
                 (re.compile(r"매출"), "재무.매출액", "금액"), (re.compile(r"자본금|자본\s*총계"), "재무.자본금", "금액"),
                 (re.compile(r"설립|창립"), "회사.설립일", "연도"),
                 (re.compile(r"누적\s*(수강|교육|수료|참여)|수료생|교육\s*인원\s*누계|배출"), "실적.누적수강생", "인원")]
+# 회사 자료 DB는 '회사.<회사명>.임직원수', '회사.<회사명>.2025년매출액'처럼 회사명·연도가 붙은 키로도 확정합니다.
+# 정해진 키가 없으면 마지막 마디가 같은 확정값을 씁니다(연도가 붙어 있으면 가장 최근 연도).
+COMPANY_ALIAS = {"회사.임직원수": r"임직원수$", "재무.매출액": r"매출액$", "재무.자본금": r"자본금$",
+                 "회사.설립일": r"설립일$", "실적.누적수강생": r"누적수강생$"}
+REQ_ID = re.compile(r"(?<![A-Za-z0-9])R\d{3}(?!\d)")   # 제안요청서 요구사항 번호(R058 등)
 CERTS = [(re.compile(r"ISO\s*9001|품질경영"), "인증.ISO9001"), (re.compile(r"벤처기업"), "인증.벤처기업"),
          (re.compile(r"기업부설\s*연구소|연구개발전담"), "인증.기업부설연구소"), (re.compile(r"직접생산"), "자격.직접생산확인"),
          (re.compile(r"신용(평가)?\s*등급"), "재무.신용평가등급"), (re.compile(r"여성기업|사회적기업"), "인증.기업유형")]
@@ -58,6 +63,28 @@ def money_value(m: re.Match) -> int:
     if g[3]:
         return int(g[3].replace(",", "")) * 1000
     return int(g[4].replace(",", ""))
+
+
+def _company_fact(facts: c.Facts, key: str) -> dict | None:
+    """회사 수치의 확정값: 정해진 키, 없으면 별칭(마지막 마디)으로 찾은 것 중 가장 최근 연도."""
+    f = facts.value(key)
+    if f or key not in COMPANY_ALIAS:
+        return f
+    hits = [x for x in facts.confirmed if re.search(COMPANY_ALIAS[key], x.get("key", "").split(".")[-1])]
+    year = lambda x: max([int(y) for y in re.findall(r"(?:19|20)\d\d", x.get("key", ""))] or [0])
+    hits.sort(key=lambda x: (year(x), str(x.get("as_of") or "")), reverse=True)
+    return hits[0] if hits else None
+
+
+def _fact_num(f: dict | None, kind: str):
+    """확정값을 숫자로. '39명 (제안서 2026-10-16)', '31억 원'처럼 글이 섞여 있어도 해당 단위의 첫 숫자를 읽음."""
+    if not f:
+        return None
+    v = f.get("value")
+    n = _int(v)
+    if n is not None:
+        return n
+    return next((tk["value"] for tk in tokens(str(v)) if tk["kind"] == kind), None)
 
 
 def won(n) -> str:
@@ -156,6 +183,7 @@ def check(n: c.Notice, facts: c.Facts, text: str) -> list[dict]:
     multi = {k for k, v in Counter(r["client"] for r in recs + cand_recs).items() if v > 1}
     people = {p["name"]: p for p in (c.facts_people(facts) or [])}
     cand_people = {p["name"]: p for p in c.company_people()}
+    db_nums = [(tk["kind"], tk["value"], f) for f in facts.confirmed for tk in tokens(str(f.get("value", "")))]   # 통합 때 DB 태그로 채운 값
     items, groups = [], defaultdict(list)
 
     def add(line_no, line, cls, what, value, db=None, fix="", source="", key=""):
@@ -190,6 +218,10 @@ def check(n: c.Notice, facts: c.Facts, text: str) -> list[dict]:
         for tk in tokens(line):
             kind, val = tk["kind"], tk["value"]
             before = line[max(0, tk["pos"] - 25): tk["pos"]]
+            # ⓪ 제안요청서 요구사항 번호(R058 등)와 함께 인용한 발주처 숫자 — 실적·회사 수치로 오인하지 않음
+            if REQ_ID.search(line) and (kind, str(val)) in rfp_set:
+                add(i, line, "발주처 요구치", f"제안요청서의 {kind}", _show(kind, val))
+                continue
             # ① 실적(발주처 이름이나 사업명이 있는 줄) — 숫자 바로 앞에 나온 실적에 붙임(한 줄에 실적이 여럿이어도)
             cands = _nearest(mentions, tk["pos"]) if kind in ("금액", "기간", "인원") else []
             if cands and cands[0]["confirmed"]:
@@ -232,11 +264,11 @@ def check(n: c.Notice, facts: c.Facts, text: str) -> list[dict]:
             # ③ 회사 수치(임직원 · 매출 · 설립 …)
             ck = _company_key(before, line[tk["pos"]: tk["pos"] + len(tk["raw"]) + 12])
             if ck and (kind == "금액" or ck[1] == "인원" and kind == "인원"):
-                f = facts.value(ck[0])
+                f = _company_fact(facts, ck[0])
                 if not f:
                     add(i, line, "근거 없음", ck[0].split(".")[-1], _show(kind, val), fix="회사 자료 DB에 확정값 없음 — 확정 후 숫자 쓰기", key=ck[0])
                 else:
-                    want = _int(f.get("value"))
+                    want = _fact_num(f, kind)
                     if want is not None and not _same(kind, val, want):
                         add(i, line, "불일치", ck[0].split(".")[-1], _show(kind, val), db=_show(kind, want), fix=f"{_show(kind, want)}로 고치기", source=c.source_line(f), key=ck[0])
                     elif (st := _stale(f, basis, n.deadline)):
@@ -247,6 +279,11 @@ def check(n: c.Notice, facts: c.Facts, text: str) -> list[dict]:
             # ④ 제안요청서에 있는 숫자 → 발주처 요구치
             if (kind, str(val)) in rfp_set:
                 add(i, line, "발주처 요구치", f"제안요청서의 {kind}", _show(kind, val))
+                continue
+            # ④-2 회사 자료 DB 확정값과 같은 숫자(DB 태그로 채운 값) → 일치
+            hit = next((f for k2, v2, f in db_nums if k2 == kind and _same(kind, val, v2)), None)
+            if hit:
+                add(i, line, "일치", hit["key"].split(".")[-1], _show(kind, val), db=_show(kind, val), source=c.source_line(hit), key=hit["key"])
                 continue
             # ⑤ 나머지는 근거 없음(과잉 표시) — 단, 목차 번호·연도 같은 것은 단위가 없어 처음부터 안 뽑힘
             add(i, line, "근거 없음", f"{kind}", _show(kind, val), fix="회사 자료 DB에도 제안요청서에도 없는 숫자 — 근거를 확인해 DB에 등록하거나 문장에서 빼기",
@@ -297,12 +334,12 @@ def probe_sentences(n: c.Notice, facts: c.Facts) -> list[dict]:
         for t in templates:
             S.append({"what": what, "kind": kind, "right": t.format(v=_write_val(kind, right)), "wrong": t.format(v=_write_val(kind, _wrong(kind, right)))})
 
-    f = facts.value("회사.임직원수")
-    if f and _int(f.get("value")):
-        pair("임직원수", "인원", _int(f["value"]), ["러닝메이트랩은 임직원 {v}입니다.", "| 상시 근로자 | {v} |", "전 직원 {v}이 교육 운영을 지원합니다.", "구성원은 총 {v}으로 이루어져 있습니다."])
-    f = facts.value("재무.매출액")
-    if f and _int(f.get("value")):
-        pair("매출액", "금액", _int(f["value"]), ["최근 연도 매출액은 {v}입니다.", "| 매출액 | {v} |"])
+    f = _company_fact(facts, "회사.임직원수")
+    if f and _fact_num(f, "인원"):
+        pair("임직원수", "인원", _fact_num(f, "인원"), ["러닝메이트랩은 임직원 {v}입니다.", "| 상시 근로자 | {v} |", "전 직원 {v}이 교육 운영을 지원합니다.", "구성원은 총 {v}으로 이루어져 있습니다."])
+    f = _company_fact(facts, "재무.매출액")
+    if f and _fact_num(f, "금액"):
+        pair("매출액", "금액", _fact_num(f, "금액"), ["최근 연도 매출액은 {v}입니다.", "| 매출액 | {v} |"])
     for r in c.facts_records(facts):
         for kind in ("금액", "인원", "기간"):
             v = _rec_value(r, kind)

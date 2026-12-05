@@ -13,6 +13,13 @@ LOG=data/logs/run_inputs.log
 exec 9>data/logs/run_daily.lock
 flock -n 9 || exit 0   # 정기 실행 중이면 이번 차례는 건너뜀
 
+# 대표·매니저가 올린 최종 제안서 받기(새 파일이 있을 때만 로그)
+fin=$("$PY" agent/finals_corpus.py sync 2>&1)
+case "$fin" in
+  *"새 최종본 없음"*) ;;
+  *) { echo "=== $(date '+%F %T') 최종 제안서"; echo "$fin"; } >>"$LOG" ;;
+esac
+
 out=$("$PY" agent/web_inputs.py 2>&1)
 rc=$?
 case "$out" in

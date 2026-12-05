@@ -90,11 +90,14 @@ def test_submission_flow(tmp=ROOT / "tests" / "_tmp_step06"):
         make_pdf(box / "법인등기부등본.pdf", ["REG"])
         make_pdf(box / "신용평가확인서.pdf", ["CREDIT A0"])
         R = a10.check(NID)
+        assert R["blocking"] == ["규격: 페이지 수 — 3쪽 · 기준 20~50쪽"], R["blocking"]       # 제안서는 최소 20쪽(회사 기준)
+        make_pdf(box / "제안서.pdf", ["Proposal for AI MASTER", "Strategy"], size=14, pages=22)
+        R = a10.check(NID)
         assert R["blocking"] == [], R["blocking"]
         sp = {s["item"]: s for s in R["specs"]}
-        assert sp["페이지 수"]["value"] == "3쪽" and sp["글자 크기"]["ok"] is True and sp["파일 형식"]["ok"] is True and sp["블라인드"]["ok"] is True
+        assert sp["페이지 수"]["value"] == "22쪽 · 기준 20~50쪽" and sp["글자 크기"]["ok"] is True and sp["파일 형식"]["ok"] is True and sp["블라인드"]["ok"] is True
         assert "전자입찰 투찰 입력 완료(담당자 체크)" in R["manual"]
-        md = (dst / "step06" / "제출검수_v2.md").read_text(encoding="utf-8")
+        md = (dst / "step06" / "제출검수_v3.md").read_text(encoding="utf-8")
         assert "STEP" not in md and "## 4. 대표 숫자 확인" in md
         st = a10.approve(NID, "대표")
         assert st["status"] == "검수 완료" and st["approved"]["flagged_seen"] == 1
@@ -109,7 +112,7 @@ def test_submission_flow(tmp=ROOT / "tests" / "_tmp_step06"):
             pass
         a10.mark(NID, "bid", "매니저")
         # ④ 승인 뒤 제출 파일이 바뀌면 승인 무효 → 다시 대표 검수 대기
-        make_pdf(box / "제안서.pdf", ["Proposal v2"], size=14, pages=3)
+        make_pdf(box / "제안서.pdf", ["Proposal v2"], size=14, pages=22)
         R = a10.check(NID)
         assert R["status"].startswith("대표 검수 대기") and any("승인을 다시" in x for x in R["notes"])
         a10.approve(NID, "대표")

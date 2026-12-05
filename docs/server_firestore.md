@@ -34,6 +34,9 @@ STEP 02 자격 검토가 쓰는 기준 데이터는 같은 DB의 `facts`(사람�
 | `site/company` | 사이트 회사 정보·자료 DB: 위키 엔티티 핵심 값·충돌 페이지·작업 기록·보유 자료 목록(유효기간) | `company_export.py` (위키 `LLM_WIKI_DIR`) |
 | `site_details/{공고번호-차수}` | 사이트 공고별 요약·담당자 할 일·질의 | `site_export.py` |
 | `work/{공고}` | 제안 진행(STEP 04~07) 작업 상태: 담당자 작업 상태, A05 커리큘럼 · A06 증빙 · A07 본문 · 질의, A08 통합, A09 숫자 검증, A10 제출 검수, A11 결과 · 회고 (개인 휴대전화 가림, 대외비 문자열이 있으면 만들지 않음) | `work_export.py` (`data/output/<공고>/step04~07`) |
+| `site/retro_kb` | 공고를 넘어 쌓이는 회고 DB: 확정된 교훈(강점 · 약점 · 발표 질문, 평가 의견, 고칠 점), 차별화 방향별 결과, 결과별 공고 수. 서버 파일이 원본이고 이 문서는 화면용 · 서버 밖 사본(대외비 문자열이 있으면 올리지 않음, 휴대전화 가림) | `work_export.py` (`data/step07/회고DB.json`) |
+| `final_docs/{자동 id}` | **최종 제출 문서 기록**(사이트가 씀): 공고 · 종류(tech/price/pres/etc) · 파일 이름 · 판 · Storage 경로 · 올린 사람. 대표 · 매니저만 읽고 씀, 서버는 `server`(받음 · 실패)만 덧붙임 | 사이트 → `finals_corpus.py sync`가 읽음 |
+| `acl/finals` | 최종 제출 문서 허용 메일 `emails: [..]`. 콘솔에서만 고침(규칙상 아무도 읽지 못함) | 사람(콘솔) |
 | `meta/sync` | 마지막 동기화 시각과 건수 | — |
 
 변환 규칙
@@ -100,6 +103,24 @@ chmod 600 .env
 - Firestore를 비웠거나 다른 프로젝트로 바꿨으면 `--full`로 전부 다시 올립니다.
 - 동기화가 중간에 실패하면 올리지 못한 문서는 해시가 남지 않아 다음 실행에서 다시 올립니다.
 - 같은 시각에 두 번 실행되지 않게 `run_daily.sh`가 잠금 파일(`data/logs/run_daily.lock`)을 씁니다.
+
+## 최종 제출 문서 · 한글 파일 (Firebase Storage)
+
+| Storage 경로 | 내용 | 쓰는 쪽 · 읽는 쪽 |
+|---|---|---|
+| `finals/{공고}/{종류}/{시각}_{파일}` | 제출한 그대로의 최종본(한글 · PDF · 워드 등, 50MB 이하) | 대표 · 매니저가 사이트에서 올림 → `agent/finals_corpus.py sync`(10분마다 · 매일)가 받아 `data/finals/`에 텍스트로 바꿔 둠 |
+| `work/{공고}/A07_목차별초안.hwpx`, `통합제안서_v{n}.hwpx` | 서버가 만든 한글 초안 · 통합본 | `firestore_sync.py`가 바뀐 것만 올림 → 사이트 '내려받기' |
+
+받은 최종본(`data/finals/`)은 AI 본문 초안(`step04_ai_draft.py`)의 참고 자료와 한글 서식 후보로만 쓰고, Firestore · 사이트로 다시 올리지 않습니다.
+
+처음 한 번 설정
+1. Firebase 콘솔 → Storage 시작(무료 Spark 요금제에서 기본 버킷을 새로 만들 수 없으면 Blaze로 바꿔야 할 수 있습니다. 쓰는 양이 작아 무료 사용량 안에 들어옵니다).
+2. Authentication → 로그인 방법 → **Google 사용 설정**, 승인된 도메인에 `codepressorunningmate.web.app` 추가.
+3. Firestore에 `proposal_acl/finals` 문서를 만들고 `emails` 배열에 대표 · 매니저의 회사 Google 메일을 넣습니다(코드 · 저장소에 메일을 넣지 않음).
+4. 규칙 배포(front 저장소 `rules/`):
+   - Storage: `firebase deploy --only storage --project factcheck-s05-e871f5 --config rules/firebase.json` (교차 서비스 규칙 권한을 물으면 허용)
+   - Firestore: `rules/firestore.final_docs.rules` 조각을 `ff/verify-app/firestore.rules`에 합쳐 배포. **기존 `proposal_.*` 읽기 규칙에서 `proposal_final_docs`·`proposal_acl`을 꼭 빼야** 익명 사용자가 읽지 못합니다(규칙은 하나라도 허용하면 허용).
+5. 서비스 계정에 Storage 권한이 있는지 확인(Firebase Admin SDK 기본 키면 있음). `python agent/finals_corpus.py sync --dry-run`으로 확인합니다.
 
 ## 보안
 

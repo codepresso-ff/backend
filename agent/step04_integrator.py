@@ -1,7 +1,8 @@
 """STEP 04-4 · A08 제안서 통합 Agent (담당: 사업운영팀 매니저)
 
   1. A05~A07을 거쳐 각 담당자가 확정·업로드한 자료(04-1 커리큘럼·강사, 04-2 서류·실적·인력, 04-3 본문)를 하나의 제안서로 합칩니다.
-  2. 제출 규격(페이지 수·글자 크기·용량·블라인드)에 맞는지 점검하고, 규격에 맞춘 .docx를 만듭니다.
+  2. 제출 규격(페이지 수·글자 크기·용량·블라인드)에 맞는지 점검하고, 규격에 맞춘 한글(.hwpx) 파일을 만듭니다(.docx도 함께).
+     한글 서식은 발주처 제안서 양식(HWPX) → 지난 최종 제안서 → 기본 서식 순서로 고릅니다(hwpx_writer.pick_template).
 
 통합 조건: 04-1·04-2·04-3이 모두 '확정'이어야 합니다(미확정으로 합치면 숫자 불일치가 쌓임). 시험용으로만 --force.
 본문 속 {{db:키}} 태그는 STEP 00 확정값으로 채우고, 채우지 못한 태그는 목록으로 남깁니다(숫자를 지어 넣지 않음).
@@ -131,13 +132,14 @@ def spec_checks(n: c.Notice, text: str, files: list[Path]) -> tuple[list[dict], 
     out = []
     fs = [int(x) for x in re.findall(r"본문[^\d\n]{0,12}(\d{1,2})\s*(?:p|pt|포인트|point)", quote("글자 크기"), re.I)]
     font = max(fs) if fs else 11
-    out.append({"item": "글자 크기", "rule": quote("글자 크기") or "명시 없음", "value": f"본문 {font}pt로 .docx 작성",
+    out.append({"item": "글자 크기", "rule": quote("글자 크기") or "명시 없음", "value": f"본문 {font}pt로 .hwpx 작성",
                 "ok": True if fs else None})
     chars = len(re.sub(r"\s+", "", re.sub(r"[|#*`>\-]", "", text)))
     pages = max(1, round(chars / CHARS_PER_PAGE.get(font, 1600)))
-    lim = re.search(r"(\d{1,3})\s*(?:쪽|페이지|매|page)\s*이내", quote("페이지 수"), re.I)
-    out.append({"item": "페이지 수", "rule": quote("페이지 수") or "명시 없음", "value": f"약 {pages}쪽 (글자 {chars:,}자, {font}pt 기준 어림)",
-                "ok": (pages <= int(lim.group(1))) if lim else None})
+    pr = c.page_rule(quote("페이지 수"))
+    rule = (quote("페이지 수") or "RFP 명시 없음") + f" · 회사 기준 최소 {c.MIN_PAGES}쪽" + (f" ({pr['note']})" if pr["note"] else "")
+    out.append({"item": "페이지 수", "rule": rule, "value": f"약 {pages}쪽 (글자 {chars:,}자, {font}pt 기준 어림) · 기준 {pr['min']}~{pr['max'] or ''}쪽",
+                "ok": c.page_ok(pages, pr), "fix": c.page_fix(pages, pr)})
     size = sum(p.stat().st_size for p in files if p.exists())
     mb = re.search(r"(\d{1,4})\s*MB", quote("용량"), re.I)
     out.append({"item": "용량", "rule": quote("용량") or "명시 없음", "value": f"{size / 1048576:.1f}MB (통합본·첨부 합계)",
@@ -230,14 +232,18 @@ def run(target: str, by: str, force: bool = False) -> dict:
     checks, pages = spec_checks(n, final, [md_path] + finals)
     font = int(re.search(r"(\d+)pt", checks[0]["value"]).group(1))
     docx_path = to_docx("\n".join(head) + final, d / f"통합제안서_v{ver}.docx", font)
+    import hwpx_writer as hw   # 한글 파일: 담당자가 한글에서 바로 고쳐 제출본으로 다듬음
+    tpl = hw.pick_template(n.id)
+    hwpx_path = hw.write_md("\n".join(head) + final, d / f"통합제안서_v{ver}.hwpx", tpl["path"], font, title=f"{n.name} 제안서")
     report = {"generated_at": c.now(), "by": by, "version": ver, "forced": bool(waiting), "ready": ready, "spec": checks, "pages": pages,
               "db_filled": filled, "db_missing": missing, "notes": notes, "other_files": others,
-              "files": {"md": c.conv._rel(md_path), "docx": c.conv._rel(docx_path)}, "step00_connected": facts.connected}
+              "files": {"md": c.conv._rel(md_path), "hwpx": c.conv._rel(hwpx_path), "docx": c.conv._rel(docx_path)},
+              "template": {"kind": tpl["kind"], "file": tpl["path"].name if tpl["path"] else "", "note": tpl["note"]}, "step00_connected": facts.connected}
     c.write_json(d / f"규격점검_v{ver}.json", report)
     c.write(d / f"규격점검_v{ver}.md", render_report(n, report))
     bad = [x["item"] for x in checks if x["ok"] is False]
     n.set_status(PART, "통합 완료" + (" · 규격 확인 필요" if bad or missing else ""), by=by, version=ver,
-                 files=[report["files"]["md"], report["files"]["docx"]])
+                 files=[report["files"]["md"], report["files"]["hwpx"], report["files"]["docx"]])
     msg = f"[통합본 v{ver}] {n.name} — 규격 " + (f"확인 필요({', '.join(bad)})" if bad else "이상 없음") + f" · DB 태그 미확정 {len(missing)}건 → 숫자·사실 검증과 최종 수치 검수로"
     c.notify("step04_integrated", "사업운영팀 매니저", msg, dedupe=f"s04:{n.id}:04-4:v{ver}:m")
     c.notify("step04_integrated", "대표", msg, dedupe=f"s04:{n.id}:04-4:v{ver}:c")
@@ -250,9 +256,11 @@ def run(target: str, by: str, force: bool = False) -> dict:
 
 def render_report(n: c.Notice, R: dict) -> str:
     mark = {True: "✅ 맞음", False: "❌ 안 맞음", None: "— 규격 없음/확인"}
-    L = [f"# 제출 규격 점검 — {n.name} (통합본 v{R['version']})", "", f"> {R['generated_at']} · {R['by']} · 통합본 {R['files']['md']} · {R['files']['docx']}", "",
+    L = [f"# 제출 규격 점검 — {n.name} (통합본 v{R['version']})", "", f"> {R['generated_at']} · {R['by']} · 통합본 {R['files'].get('hwpx') or R['files']['docx']} (한글) · {R['files']['md']}", "",
          "| 항목 | 공고 규격 | 통합본 | 판정 |", "|---|---|---|---|"]
     L += [f"| {x['item']} | {x['rule'][:120]} | {x['value']} | {mark[x['ok']]} |" for x in R["spec"]]
+    if R.get("template"):
+        L += ["", f"> 한글 서식: {R['template']['kind']} — {R['template']['note']}"]
     L += ["", f"## DB 태그 — 채움 {len(R['db_filled'])} · 못 채움 {len(R['db_missing'])}", ""]
     L += [f"- ✅ {f['key']} = {f['value']} ({f['source']})" for f in R["db_filled"]]
     L += [f"- ⬜ {k}" for k in R["db_missing"]]
@@ -284,7 +292,7 @@ def main(argv=None) -> int:
             print(f"{k} {agent:<14} {owner:<10} {x['status']:<14} v{x.get('version', 0)} {x.get('by', '')}")
     else:
         R = run(a.target, a.by, a.force)
-        print(f"통합본 v{R['version']}: {R['files']['md']} · {R['files']['docx']}")
+        print(f"통합본 v{R['version']}: {R['files']['hwpx']} · {R['files']['md']} (서식: {R['template']['kind']})")
         for x in R["spec"]:
             print(f"  {x['item']}: {x['value']} ({'맞음' if x['ok'] else '안 맞음' if x['ok'] is False else '규격 없음'})")
         print(f"  DB 태그 못 채움 {len(R['db_missing'])}건")

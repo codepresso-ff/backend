@@ -19,8 +19,14 @@ Firestore 구조 (최상위 컬렉션에는 접두어 FIRESTORE_PREFIX, 기본 '
     notifications/{해시}                     알림함(notify/outbox.jsonl)
     site/summary                             사이트 목록(site_export의 list·personas)
     site/company                             사이트 '회사 정보' 탭(company_export: 위키 핵심 값·충돌·작업 기록)
+    site/retro_kb                            공고를 넘어 쌓이는 회고 DB(work_export: data/step07/회고DB.json)
+    work/{공고}                              제안 진행(STEP 04~07) 공고별 작업 상태(work_export)
     site_details/{공고번호-차수}             사이트 공고별 요약·담당자 할 일·질의
     meta/sync                                마지막 동기화 시각·건수
+
+Storage (Firestore와 같은 프로젝트의 기본 버킷, FIREBASE_STORAGE_BUCKET으로 바꿈)
+    work/{공고}/A07_목차별초안.hwpx · 통합제안서_v{n}.hwpx   서버가 만든 한글 파일(사이트의 내려받기). 바뀐 파일만 올림
+    finals/{프로젝트}/…                      대표·매니저가 사이트에서 올린 최종 제안서(사이트가 씀, finals_corpus.py가 받아 감)
 
     1MB를 넘는 문서는 본문을 JSON 문자열로 나눠 {문서}/chunks/{0,1,…}에 넣고, 본 문서에는 _chunked(조각 수)만 둡니다.
     Firestore는 '배열 안의 배열'을 못 넣으므로, 안쪽 배열은 {"values": [...]} 맵으로 감쌉니다.
@@ -291,6 +297,51 @@ def collect_docs(con: sqlite3.Connection, site: bool = True) -> list[tuple[str, 
     return out
 
 
+def work_files(output_dir: Path = OUTPUT_DIR) -> Iterator[tuple[str, Path]]:
+    """사이트에서 내려받을 한글 파일: 공고별 A07 목차별 초안 · 가장 최근 통합본 → Storage work/{공고}/{파일}."""
+    ver = lambda p: int(re.search(r"_v(\d+)", p.stem).group(1)) if re.search(r"_v(\d+)", p.stem) else 0  # noqa: E731
+    for ws in sorted(output_dir.glob("*/step04")):
+        nid = ws.parent.name
+        cand = [ws / "04-3_제안서본문" / "A07_목차별초안.hwpx"] + sorted((ws / "04-4_통합").glob("통합제안서_v*.hwpx"), key=ver)[-1:]
+        for p in cand:
+            if p.exists():
+                yield f"work/{nid}/{p.name}", p
+
+
+def _bucket():
+    import firebase_admin
+    from firebase_admin import storage
+    _client()   # 앱 초기화
+    name = os.environ.get("FIREBASE_STORAGE_BUCKET") or f"{firebase_admin.get_app().project_id}.firebasestorage.app"
+    return storage.bucket(name)
+
+
+def sync_files(con: sqlite3.Connection, full: bool = False, dry_run: bool = False, bucket=None) -> dict:
+    """work_files 중 바뀐 것만 Storage에 올림. 해시는 firestore_sync 표에 'storage:경로'로 남김."""
+    con.executescript(STATE_SCHEMA)
+    known = {} if full else {r[0]: r[1] for r in con.execute("SELECT path, hash FROM firestore_sync WHERE path LIKE 'storage:%'")}
+    todo = []
+    for path, p in work_files():
+        h = hashlib.sha256(p.read_bytes()).hexdigest()[:32]
+        if known.get("storage:" + path) != h:
+            todo.append((path, p, h))
+    st = {"files_changed": len(todo), "files_written": 0}
+    if dry_run or not todo:
+        return st
+    try:
+        bucket = bucket or _bucket()
+        for path, p, h in todo:
+            bucket.blob(path).upload_from_filename(str(p), content_type="application/hwp+zip")
+            now = dt.datetime.now().isoformat(timespec="seconds")
+            con.execute("INSERT INTO firestore_sync(path, hash, synced_at) VALUES (?,?,?) "
+                        "ON CONFLICT(path) DO UPDATE SET hash=excluded.hash, synced_at=excluded.synced_at", ("storage:" + path, h, now))
+            con.commit()
+            st["files_written"] += 1
+    except Exception as e:  # noqa: BLE001  (Storage를 아직 켜지 않았어도 문서 동기화는 끝냄)
+        st["files_error"] = f"{type(e).__name__}: {e}"[:200]
+    return st
+
+
 def plan(con: sqlite3.Connection, docs: list[tuple[str, dict]], full: bool = False) -> list[tuple[str, dict, str]]:
     """바뀐 문서만 고릅니다. 결과: [(경로, 문서, 해시), …]"""
     con.executescript(STATE_SCHEMA)
@@ -313,6 +364,7 @@ def sync(full: bool = False, dry_run: bool = False, site: bool = True, con: sqli
     for path, _, _ in todo:
         by_coll[path.split("/")[0]] = by_coll.get(path.split("/")[0], 0) + 1
     stats = {"started_at": started, "total": len(docs), "changed": len(todo), "by_collection": by_coll, "written": 0}
+    stats |= sync_files(con, full=full, dry_run=dry_run) if site else {}
     if dry_run or not todo:
         if own:
             con.close()
@@ -350,6 +402,9 @@ def main(argv=None) -> int:
     detail = ", ".join(f"{k} {v}" for k, v in sorted(st["by_collection"].items())) or "없음"
     verb = "올릴 예정" if args.dry_run else "올림"
     print(f"Firestore 동기화: 전체 {st['total']}건 중 바뀐 {st['changed']}건 {verb} ({detail})")
+    if st.get("files_changed"):
+        print(f"Storage 한글 파일: 바뀐 {st['files_changed']}개 " + (verb if args.dry_run else f"중 {st['files_written']}개 올림")
+              + (f" — 실패: {st['files_error']}" if st.get("files_error") else ""))
     return 0
 
 

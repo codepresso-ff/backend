@@ -16,6 +16,12 @@
     w6         A10 제출 검수(상태, 보완 필요, 서류·고정 항목·규격, 승인·투찰·제출 기록)
     retro      A11 결과·회고(결과, 개찰, 회고 요약, 상태)
 
+공고를 넘어 쌓이는 회고 DB(data/step07/회고DB.json)는 `site/retro_kb`(= `proposal_site/retro_kb`) 문서 하나로 따로 올립니다.
+    lessons          확정된 교훈(공고 · 결과 · 평가항목 · 강점/약점/발표 질문 · 득점률 · 평가 의견 · 고칠 점)
+    differentiation  공고마다 고른 차별화 방향과 결과
+    tally            결과별 공고 수, count · updated_at
+서버의 회고DB.json이 원본이고 Firestore는 화면용 사본이자 서버 밖 사본입니다(지우지 않음).
+
 개인 연락처는 싣지 않습니다(발주처 문의처의 기관 대표번호만). 대외비 문자열이 섞이면 만들지 않습니다.
 
     python agent/work_export.py              # data/site/work/<공고>.json 만들기(올리지 않음)
@@ -136,9 +142,21 @@ def _w3(d: dict | None) -> dict | None:
             "chosen": (d.get("chosen") or {}).get("id") if isinstance(d.get("chosen"), dict) else d.get("chosen"),
             "sections": [{"id": x.get("id"), "title": _s(x.get("title"), 80), "level": x.get("level"), "guide": _s(x.get("guide"), 240),
                           "requirements": [{"id": r.get("id"), "text": _s(r.get("text"), 120)} for r in (x.get("requirements") or [])[:6]],
-                          "tags": [_s(t, 40) for t in (x.get("tags") or [])[:8]], "strategy": _s(x.get("strategy"), 200)}
+                          "tags": [_s(t, 40) for t in (x.get("tags") or [])[:8]], "strategy": _s(x.get("strategy"), 200),
+                          "ai": _s(x.get("ai_body"), 6000), "ai_todo": [_s(t, 200) for t in (x.get("ai_todo") or [])[:6]]}
                          for x in d.get("sections", [])[:40]],
+            "ai": {"model": (d.get("ai") or {}).get("model", ""), "at": (d.get("ai") or {}).get("generated_at", ""),
+                   "refs": [_s(r.get("title"), 60) for r in ((d.get("ai") or {}).get("references") or [])[:3]],
+                   "error": _s((d.get("ai") or {}).get("error"), 160)},
+            "hwpx": _work_file(d.get("notice", ""), (d.get("hwpx") or {}).get("file", "")),
+            "template": _s((d.get("hwpx") or {}).get("template"), 20),
+            "pages": d.get("pages") or {},
             "unassigned": [{"id": r.get("id"), "text": _s(r.get("text"), 120), "suggest": _s(r.get("suggest"), 60)} for r in d.get("unassigned", [])[:20]]}
+
+
+def _work_file(notice: str, rel: str) -> str:
+    """서버가 만든 한글 파일의 Storage 위치(firestore_sync.work_files가 올림). 사이트가 내려받기 링크로 씀."""
+    return f"work/{notice}/{Path(rel).name}" if notice and rel else ""
 
 
 def _w4(d: dict | None) -> dict | None:
@@ -147,7 +165,9 @@ def _w4(d: dict | None) -> dict | None:
     return {"version": d.get("version"), "by": d.get("by"), "at": d.get("generated_at"), "pages": d.get("pages"),
             "spec": [{"item": x.get("item"), "rule": _s(x.get("rule"), 120), "value": _s(x.get("value"), 120), "ok": x.get("ok")} for x in d.get("spec", [])[:8]],
             "db_filled": len(d.get("db_filled") or []), "db_missing": [_s(x, 60) for x in (d.get("db_missing") or [])[:20]],
-            "notes": [_s(x, 200) for x in d.get("notes", [])[:6]], "file": _name((d.get("files") or {}).get("docx", ""))}
+            "notes": [_s(x, 200) for x in d.get("notes", [])[:6]], "file": _name((d.get("files") or {}).get("hwpx") or (d.get("files") or {}).get("docx", "")),
+            "hwpx": _work_file(d.get("_notice", ""), (d.get("files") or {}).get("hwpx", "")),
+            "template": _s((d.get("template") or {}).get("kind"), 20)}
 
 
 def _w5(d: dict | None) -> dict | None:
@@ -211,13 +231,39 @@ def build(nid: str) -> dict | None:
            "tasks": [{"id": t.get("id"), "persona": t.get("persona"), "title": _s(t.get("title"), 120), "detail": _s(t.get("detail"), 300),
                       "origin": t.get("origin"), "status": t.get("status"), "at": t.get("at")} for t in (_j(n.ws / "tasks.json") or [])[:40]],
            "w1": _w1(part("04-1", "A05_커리큘럼초안.json")), "w2": _w2(part("04-2", "A06_증빙서류.json")),
-           "w3": _w3(part("04-3", "A07_작성.json")), "w4": _w4(_latest(n.ws / c.PARTS["04-4"][0], "규격점검")),
+           "w3": _w3(part("04-3", "A07_작성.json")), "w4": _w4({**w4, "_notice": n.id} if (w4 := _latest(n.ws / c.PARTS["04-4"][0], "규격점검")) else None),
            "w5": _w5(_latest(s5, "수치검증")), "w6": _w6(_j(s6 / "status.json"), _latest(s6, "제출검수")),
            "retro": _retro(_j(s7 / "status.json"), _j(s7 / "회고.json"))}
     text = json.dumps(doc, ensure_ascii=False)
     bad = [s for s in SECRET if s in text]
     if bad:
         raise SystemExit(f"{n.id}: 작업 문서에 대외비 문자열이 있어 만들지 않습니다: {bad}")
+    if MOBILE.search(text):
+        doc = json.loads(MOBILE.sub("[연락처 가림]", text))
+    return doc
+
+
+def retro_kb_doc() -> dict | None:
+    """공고를 넘어 쌓이는 회고 DB → 화면용 문서. 회고를 한 번도 확정하지 않았으면 None."""
+    import step07_retrospective as a11
+    kb = a11.load_kb()
+    lessons, diffs = kb.get("lessons") or [], kb.get("differentiation") or []
+    if not lessons and not diffs:
+        return None
+    keep = ("notice", "name", "result", "item", "kind", "ratio", "at")
+    doc = {"generated_at": c.now(),
+           "updated_at": max([x.get("at", "") for x in lessons + diffs] or [""]),
+           "count": {"notices": len({x.get("notice") for x in lessons + diffs}), "lessons": len(lessons), "differentiation": len(diffs)},
+           "tally": {r: len({x.get("notice") for x in lessons + diffs if x.get("result") == r}) for r in a11.RESULTS},
+           "lessons": [{**{k: (_s(x.get(k), 120) if isinstance(x.get(k), str) else x.get(k)) for k in keep},
+                        "opinion": _s(x.get("opinion"), 300), "improve": _s(x.get("improve"), 300)}
+                       for x in sorted(lessons, key=lambda x: x.get("at", ""), reverse=True)[:500]],
+           "differentiation": [{k: (_s(v, 300) if isinstance(v, str) else v) for k, v in x.items()}
+                               for x in sorted(diffs, key=lambda x: x.get("at", ""), reverse=True)[:200]]}
+    text = json.dumps(doc, ensure_ascii=False, default=str)
+    bad = [s for s in SECRET if s in text]
+    if bad:
+        raise SystemExit(f"회고 DB에 대외비 문자열이 있어 올리지 않습니다: {bad}")
     if MOBILE.search(text):
         doc = json.loads(MOBILE.sub("[연락처 가림]", text))
     return doc
@@ -238,6 +284,13 @@ def iter_docs():
             continue
         if d:
             yield f"work/{fs.doc_id(nid)}", d
+    try:
+        kb = retro_kb_doc()
+    except SystemExit as e:
+        print(f"  ⚠ {e}")
+        kb = None
+    if kb:
+        yield "site/retro_kb", kb
 
 
 def main(argv=None) -> int:
@@ -250,6 +303,11 @@ def main(argv=None) -> int:
             p = OUT / f"{nid}.json"
             p.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
             print(f"{nid}: {', '.join(f'{k} {v['view']}' for k, v in d['parts'].items())} → {p} ({p.stat().st_size // 1024}KB)")
+    kb = retro_kb_doc()
+    if kb:
+        p = OUT.parent / "retro_kb.json"
+        p.write_text(json.dumps(kb, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"회고 DB: 공고 {kb['count']['notices']}건 · 교훈 {kb['count']['lessons']}건 → {p}")
     return 0
 
 

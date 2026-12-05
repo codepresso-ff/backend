@@ -211,11 +211,10 @@ def spec_check(n: c.Notice, files: list[Path], prop: Path | None, draft: bool = 
     mb = re.search(r"(\d{1,4})\s*MB", _spec(n, "용량"), re.I)
     out.append({"item": "용량", "rule": _spec(n, "용량") or "명시 없음", "value": f"{size / 1048576:.1f}MB (제출 파일 {len(files)}개 합계)",
                 "ok": (size <= int(mb.group(1)) * 1048576) if mb else None, "fix": "이미지 압축·첨부 분리" if mb and size > int(mb.group(1)) * 1048576 else ""})
-    lim = re.search(r"(\d{1,3})\s*(?:쪽|페이지|매|page)\s*이내", _spec(n, "페이지 수"), re.I)
-    pv = f"{info['pages']}쪽" + ("" if info.get("pages_exact") else " (어림 — PDF로 넣으면 실제 쪽수로 셈)")
-    out.append({"item": "페이지 수", "rule": _spec(n, "페이지 수") or "명시 없음", "value": pv,
-                "ok": (info["pages"] <= int(lim.group(1))) if lim and info.get("pages") else None,
-                "fix": f"{lim.group(1)}쪽 이내로 줄이기(표지·목차·증빙 제외 여부는 규정 확인)" if lim and info.get("pages") and info["pages"] > int(lim.group(1)) else ""})
+    pr = c.page_rule(_spec(n, "페이지 수"))
+    pv = f"{info['pages']}쪽" + ("" if info.get("pages_exact") else " (어림 — PDF로 넣으면 실제 쪽수로 셈)") + f" · 기준 {pr['min']}~{pr['max'] or ''}쪽"
+    out.append({"item": "페이지 수", "rule": (_spec(n, "페이지 수") or "RFP 명시 없음") + f" · 회사 기준 최소 {c.MIN_PAGES}쪽" + (f" ({pr['note']})" if pr["note"] else ""),
+                "value": pv, "ok": c.page_ok(info.get("pages"), pr), "fix": c.page_fix(info.get("pages"), pr)})
     fq = _spec(n, "글자 크기")
     body = [int(x) for x in re.findall(r"본문[^\d\n]{0,12}(\d{1,2})\s*(?:p|pt|포인트|point)", fq, re.I)]
     floor = [int(x) for x in re.findall(r"(\d{1,2})\s*(?:p|pt|포인트|point)\s*이상", fq, re.I)]

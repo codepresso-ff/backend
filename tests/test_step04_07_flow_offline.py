@@ -8,9 +8,11 @@
 
 import json
 import shutil
+import os
 import sys
 from pathlib import Path
 
+os.environ["PROPOSAL_AI"] = "0"   # AI 본문 초안(Claude API)을 부르지 않음 — test_hwpx_ai_offline이 가짜 클라이언트로 따로 시험
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "agent"))
 import step01_bid_collector as s01  # noqa: E402
@@ -95,7 +97,7 @@ def test_flow_via_site_inputs(tmp=ROOT / "tests" / "_tmp_flow"):
         _expect_fail(wa, NID, "integrate", "문가람", "edu", {}, has="대표")                            # 통합은 매니저 · 대표만
         assert "통합 v1" in wa(NID, "integrate", "서하늘", "biz", {})
         d = we.build(NID)
-        assert d["parts"]["04-4"]["view"].startswith("통합 완료") and d["w4"]["version"] == 1 and d["w4"]["file"].endswith(".docx")
+        assert d["parts"]["04-4"]["view"].startswith("통합 완료") and d["w4"]["version"] == 1 and d["w4"]["file"].endswith(".hwpx") and d["w4"]["hwpx"] == f"work/{NID}/{d['w4']['file']}"
         assert d["w5"]["status"] and d["w6"]["status"].startswith("대표 검수 대기")                   # 통합 → 검증 → 제출 검수 자동
         if d["w6"]["blocking"]:
             _expect_fail(wa, NID, "approve", "권도윤", "ceo", {}, has="보완 필요")
@@ -120,6 +122,11 @@ def test_flow_via_site_inputs(tmp=ROOT / "tests" / "_tmp_flow"):
         s = json.dumps(d, ensure_ascii=False)
         assert len(s.encode()) < 900_000 and "/Users/" not in s and str(tmp) not in s   # 서버 경로 · 크기
         assert not any(x in s for x in we.SECRET)
+        kb = we.retro_kb_doc()                                   # 공고를 넘어 쌓이는 회고 DB → site/retro_kb
+        assert kb and kb["count"]["notices"] == 1 and kb["tally"]["탈락"] == 1
+        assert any(x["kind"] == "약점" and x["notice"] == NID for x in kb["lessons"])
+        assert ("site/retro_kb", kb) in [(k, {**v, "generated_at": kb["generated_at"]}) for k, v in we.iter_docs() if k == "site/retro_kb"]
+        assert str(tmp) not in json.dumps(kb, ensure_ascii=False)
     finally:
         _restore(orig)
         shutil.rmtree(tmp, ignore_errors=True)

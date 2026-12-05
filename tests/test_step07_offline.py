@@ -6,9 +6,11 @@
 import datetime as dt
 import json
 import shutil
+import os
 import sys
 from pathlib import Path
 
+os.environ["PROPOSAL_AI"] = "0"   # AI 본문 초안(Claude API)을 부르지 않음 — test_hwpx_ai_offline이 가짜 클라이언트로 따로 시험
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "agent"))
 import step01_bid_collector as s01  # noqa: E402

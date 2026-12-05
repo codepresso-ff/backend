@@ -4,6 +4,8 @@
   2. 발주처 답변 입력 → 답변이 걸린 요구사항의 담당자에게 업무 자동 추가 · 알림
   3. 차별화 방향 후보 — 배점 큰 평가항목과 근거 유무(사람이 고름: choose)
   4. 목차별 초안 — 발주처 목차 기준, 회사 숫자는 DB 태그로만, 목차에 안 붙은 요구사항 배치
+     ANTHROPIC_API_KEY가 있으면 지난 최종 제안서를 참고한 AI 본문 초안을 목차마다 붙입니다(step04_ai_draft — 글만, 숫자는 DB 태그).
+     같은 초안을 한글 파일(A07_목차별초안.hwpx)로도 만듭니다 — 목차마다 '작성할 내용' 칸이 있어 담당자가 한글에서 바로 씀.
 
 사용법
     python agent/step04_proposal_writer.py draft R26BK01850754-000
@@ -149,10 +151,29 @@ def draft(target: str) -> dict:
     R = {"generated_at": c.now(), "notice": n.id, "name": n.name, "step00_connected": facts.connected,
          "phone": phone_sheet(n), "answers": prev.get("answers", {}), "differentiation": diff, "chosen": chosen,
          "sections": secs, "unassigned": un}
+    try:   # AI 본문 초안(키가 없으면 None → 규칙 기반 초안만)
+        import step04_ai_draft as ai_draft
+        ai = ai_draft.write(n, R)
+    except Exception as e:  # noqa: BLE001  (AI가 실패해도 규칙 기반 초안은 남김)
+        ai, R["ai"] = None, {"error": f"{type(e).__name__}: {e}"[:300]}
+    if ai:
+        R["ai"] = {k: ai.get(k) for k in ("generated_at", "model", "references", "flagged_numbers", "missing", "length")}
+        for s in secs:
+            a = ai["sections"].get(s["id"])
+            if a:
+                s["ai_body"], s["ai_todo"] = a["body"], a["todo"]
+    rule = c.notice_page_rule(n)   # 제안서 최소 20쪽(회사 기준) · RFP 쪽수 규격
+    body = "\n".join(s.get("ai_body", "") for s in secs)
+    R["pages"] = {"min": rule["min"], "max": rule["max"], "note": rule["note"], "body_estimate": c.estimate_pages(body) if body.strip() else 0}
+    toc = render_toc(R)
+    c.write(d / "A07_목차별초안.md", toc)
+    import hwpx_writer as hw   # 한글 초안: 발주처 양식 → 지난 최종본 → 기본 서식
+    tpl = hw.pick_template(n.id)
+    hp = hw.write_md(toc, d / "A07_목차별초안.hwpx", tpl["path"], 11, boxes="auto", title=f"{n.name} 제안서 초안")
+    R["hwpx"] = {"file": c.conv._rel(hp), "template": tpl["kind"], "note": tpl["note"]}
     c.write_json(d / "A07_작성.json", R)
     c.write(d / "A07_전화질의.md", render_phone(R))
     c.write(d / "A07_차별화.md", render_diff(R))
-    c.write(d / "A07_목차별초안.md", render_toc(R))
     if n.status()[PART]["status"] in ("요청됨", "작성 중"):
         n.set_status(PART, "작성 중", draft=c.conv._rel(d / "A07_목차별초안.md"))
     return R
@@ -201,6 +222,18 @@ def render_toc(R: dict) -> str:
     L = [f"# 목차별 초안 — {R['name']}", "",
          "> 발주처 목차 순서입니다. 회사 숫자(실적·인원·매출·경력 등)는 직접 쓰지 말고 `{{db:키}}` 태그로만 넣습니다 — 제안서 통합 때 회사 자료 DB 확정값으로 채우고, 없는 값은 목록으로 알려 줍니다.",
          "> RFP의 숫자(발주처 요구치)는 요구사항 ID와 함께 그대로 인용해도 됩니다.", ""]
+    ai = R.get("ai") or {}
+    if ai.get("model"):
+        refs = ", ".join(r["title"] for r in ai.get("references") or []) or "없음"
+        L += [f"> AI 본문 초안: {ai['model']} · {ai['generated_at'][:16]} · 참고한 지난 최종본: {refs}. 빨간 [확인 필요: …]는 근거를 찾지 못한 숫자입니다(지우거나 DB 태그로 바꿈).", ""]
+    elif ai.get("error"):
+        L += [f"> AI 본문 초안을 만들지 못해 규칙 기반 뼈대만 있습니다({ai['error'][:80]}).", ""]
+    pg = R.get("pages") or {}
+    if pg:
+        est = pg.get("body_estimate") or 0
+        lack = f" — 약 {pg['min'] - est}쪽 모자람: '작성할 내용' 칸에서 사례 · 일정 · 방법론을 더 써 주세요" if est and est < pg["min"] else ""
+        L += [f"> 분량 기준: 최소 {pg['min']}쪽" + (f" · 최대 {pg['max']}쪽" if pg.get("max") else "") + " (표지 · 목차 · 증빙 제외 본문)"
+              + (f" · 지금 본문 약 {est}쪽{lack}" if est else " · 본문을 쓰면 통합 때 쪽수를 다시 셉니다"), ""]
     if R["chosen"]:
         ch = next((x for x in R["differentiation"] if x["id"] == R["chosen"]["id"]), None)
         if ch:
@@ -214,13 +247,21 @@ def render_toc(R: dict) -> str:
         if s["strategy"]:
             L.append(f"> 차별화: {s['strategy']}")
         L.append("")
-        for r in s["requirements"]:
-            L.append(f"- 요구: {r['text'][:120]}")
-            L.append(f"  - 충족 방안: [작성]" + (f" (발주처 요구치: {', '.join(r['numbers'])})" if r["numbers"] else ""))
-        for t in s["tags"]:
-            L.append(f"- 회사 숫자: {t}")
-        if not s["requirements"] and not s["tags"]:
-            L.append("[작성]")
+        if s.get("ai_body"):   # AI 초안 → 요구사항은 빠졌는지 확인할 목록으로
+            L += [s["ai_body"], ""]
+            if s["requirements"]:
+                L.append("> 요구사항 반영 확인: " + " · ".join(r["id"] for r in s["requirements"]))
+            L += [f"> 확인: {t}" for t in s.get("ai_todo") or []]
+            if s["tags"]:
+                L.append("> 회사 숫자 태그: " + " · ".join(s["tags"]))
+        else:
+            for r in s["requirements"]:
+                L.append(f"- 요구: {r['text'][:120]}")
+                L.append(f"  - 충족 방안: [작성]" + (f" (발주처 요구치: {', '.join(r['numbers'])})" if r["numbers"] else ""))
+            for t in s["tags"]:
+                L.append(f"- 회사 숫자: {t}")
+            if not s["requirements"] and not s["tags"]:
+                L.append("[작성]")
         L.append("")
     if R["unassigned"]:
         L += ["## 목차에 안 붙은 요구사항 — 배치 필요", "", "| 요구사항(제안요청서) | 넣을 곳(제안) |", "|---|---|"]

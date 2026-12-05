@@ -6,9 +6,11 @@
 import datetime as dt
 import json
 import shutil
+import os
 import sys
 from pathlib import Path
 
+os.environ["PROPOSAL_AI"] = "0"   # AI 본문 초안(Claude API)을 부르지 않음 — test_hwpx_ai_offline이 가짜 클라이언트로 따로 시험
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "agent"))
 import step01_bid_collector as s01  # noqa: E402
@@ -86,7 +88,7 @@ def test_full_flow_a05_to_a08(tmp=ROOT / "tests" / "_tmp_step04"):
         assert "**교육과정 (커리큘럼 확정 v2" in md and md.index("교육과정 (커리큘럼 확정") > md.index("1. 교육과정 설계")   # 커리큘럼 표는 교육과정 목차 아래
         assert "**주요 수행 실적 (증빙·서류)**" in md or "**참여 인력 (증빙·서류)**" in md
         spec = {x["item"]: x for x in R8["spec"]}
-        assert spec["글자 크기"]["value"].startswith("본문 14pt") and spec["페이지 수"]["ok"] is True
+        assert spec["글자 크기"]["value"].startswith("본문 14pt") and spec["페이지 수"]["ok"] is False and "최소 20쪽" in spec["페이지 수"]["fix"]   # 시험 본문은 짧아 최소 20쪽에 못 미침
         assert Path(ROOT / R8["files"]["docx"]).exists() or Path(R8["files"]["docx"]).exists()
         st = c.Notice(NID).status()
         assert st["04-4"]["status"].startswith("통합 완료") and st["04-4"]["version"] == 1

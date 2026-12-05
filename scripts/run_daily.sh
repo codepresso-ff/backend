@@ -26,6 +26,8 @@ fi
   "$PY" agent/wiki_ingest.py pull || echo "⚠ 위키 받기 실패 - 받아 둔 판을 그대로 씀"
   # 사이트에서 들어온 참여 결정·공고 직접 추가를 먼저 반영(참여면 STEP 03 ⑧ 담당자 요청 생성)
   "$PY" agent/web_inputs.py || echo "⚠ 사이트 입력 반영 실패 - 다음 실행에서 다시 시도"
+  # 대표·매니저가 사이트에서 올린 최종 제안서(Storage) 받기 → 텍스트 변환(AI 초안 참고 · 한글 서식 후보, 서버에만 보관)
+  "$PY" agent/finals_corpus.py sync || echo "⚠ 최종 제안서 받기 실패 - 다음 실행에서 다시 시도"
   "$PY" agent/step01_bid_collector.py collect --daily
   rc_collect=$?
   # 수집 공고의 낙찰 결과(비슷한 사업 낙찰 이력) · 제출 마감 D-3·D-1 재점검(A10) · 제출 완료 공고 결과 조회(A11)

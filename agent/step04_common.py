@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import sys
@@ -41,6 +42,48 @@ PARTS = {
     "04-4": ("04-4_통합", "사업운영팀 매니저", "A08 제안서 통합"),
 }
 COMPANY_NAME = "러닝메이트랩"
+MIN_PAGES = int(os.environ.get("PROPOSAL_MIN_PAGES") or 20)   # 회사 기준: 기술 제안서 본문은 최소 20쪽
+_PG = r"\s*(?:쪽|페이지|매|pages?)"
+
+
+def page_rule(spec: str) -> dict:
+    """제안서 쪽수 기준. 최소 = 회사 기준(MIN_PAGES)과 RFP의 'N쪽 이상' 중 큰 값, 최대 = RFP의 'N쪽 이내'.
+    RFP 최대가 회사 최소보다 작으면 RFP를 따릅니다(발주처 규격 우선)."""
+    mx = re.search(r"(\d{1,3})" + _PG + r"\s*(?:이내|이하|까지|초과\s*불가)", spec or "", re.I)
+    mn = re.search(r"(\d{1,3})" + _PG + r"\s*이상", spec or "", re.I)
+    lo, hi = max(MIN_PAGES, int(mn.group(1)) if mn else 0), int(mx.group(1)) if mx else None
+    note = ""
+    if hi is not None and lo > hi:
+        lo, note = hi, f"RFP 최대 {hi}쪽이 회사 기준 최소 {MIN_PAGES}쪽보다 작아 RFP를 따름"
+    return {"min": lo, "max": hi, "note": note}
+
+
+CHARS_PER_PAGE_11PT = 1600   # A4 한 쪽 글자 수(공백 · 표 기호 제외, 11pt 어림) — A08 통합의 쪽수 어림과 같음
+
+
+def estimate_pages(text: str, chars_per_page: int = CHARS_PER_PAGE_11PT) -> int:
+    chars = len(re.sub(r"\s+", "", re.sub(r"[|#*`>\-]", "", text or "")))
+    return max(1, round(chars / chars_per_page)) if chars else 0
+
+
+def notice_page_rule(n) -> dict:
+    return page_rule(" / ".join(x.get("quote", "") for x in n.rfp.get("specs", {}).get("페이지 수", [])[:3]))
+
+
+def page_ok(pages, rule: dict):
+    if not pages:
+        return None
+    return pages >= rule["min"] and (rule["max"] is None or pages <= rule["max"])
+
+
+def page_fix(pages, rule: dict) -> str:
+    if not pages:
+        return ""
+    if pages < rule["min"]:
+        return f"최소 {rule['min']}쪽 — {rule['min'] - pages}쪽 이상 더 쓰기(목차별 '작성할 내용' 칸의 사례 · 일정 · 방법론을 구체화)"
+    if rule["max"] is not None and pages > rule["max"]:
+        return f"{rule['max']}쪽 이내로 줄이기(표지·목차·증빙 제외 여부는 규정 확인)"
+    return ""
 
 
 # ---------------------------------------------------------------------------
